@@ -20,12 +20,12 @@ router = APIRouter(prefix="/demo", tags=["demo"])
 
 @router.post("/load")
 def load_demo_workspace(
-    variant: Literal["v1", "v2"] = Query(default="v2", description="v1 (clean) or v2 (with TIM2 Thumb T=0 anomaly)"),
+    variant: Literal["v1", "v2", "live_f411"] = Query(default="v2", description="v1 (clean), v2 (TIM2 T=0 anomaly), or live_f411 (real compiled STM32F411RE blink firmware)"),
     target_id: str = Query(default="stm32f411re"),
 ) -> dict[str, Any]:
-    """Load bundled synthetic ELF + SVD samples into session cache for instant exploration."""
+    """Load bundled synthetic or real compiled STM32F411RE ELF + SVD into session cache."""
     samples_dir = DATA_DIR / "samples"
-    elf_name = f"synthetic_stm32_{variant}.elf"
+    elf_name = "stm32f411re_live_demo.elf" if variant == "live_f411" else f"synthetic_stm32_{variant}.elf"
     svd_name = "synthetic_stm32f411.svd"
 
     elf_path = samples_dir / elf_name

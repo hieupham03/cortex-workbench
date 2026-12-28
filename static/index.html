@@ -100,10 +100,22 @@
             id="btn-hw-bridge"
             type="button"
             class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-elevated hover:bg-slate-800 border border-hairline text-slate-300 text-xs font-mono font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-            title="Connect to live MCU via OpenOCD / ST-Link / J-Link / QEMU (GDB RSP) or Mock STM32"
+            title="Connect to live STM32F411RE via OpenOCD Live (:6666) / GDB RSP (:3333) or Mock STM32"
           >
             <span id="hw-pill-dot" class="w-2 h-2 rounded-full bg-slate-500" aria-hidden="true"></span>
             <span id="hw-pill-label">HW: Disconnected</span>
+          </button>
+
+          <!-- Live Realtime 10Hz Stream Toggle -->
+          <button
+            id="btn-hw-live"
+            type="button"
+            aria-pressed="false"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-elevated hover:bg-slate-800 border border-hairline text-slate-400 text-xs font-mono font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+            title="Bật/tắt chế độ Realtime 10Hz đọc trực tiếp STM32F411RE (OpenOCD :6666 không cần Halt) hoặc Mock Live"
+          >
+            <span id="hw-live-dot" class="w-2 h-2 rounded-full bg-slate-600" aria-hidden="true"></span>
+            <span id="hw-live-label">LIVE: OFF</span>
           </button>
 
           <!-- Command Palette Trigger (Ctrl+K) -->
@@ -318,6 +330,14 @@
             <span class="text-slate-400">ID: <span id="elf-meta-id" class="text-emerald-300">--------</span></span>
           </div>
           <button
+            id="btn-load-f411-fw"
+            type="button"
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/45 text-emerald-200 font-mono font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+            title="Load real ARM GCC compiled stm32f411re_live_demo.elf flashed on STM32F411RE board"
+          >
+            🔥 Load Live F411 ELF
+          </button>
+          <button
             id="btn-replace-elf"
             type="button"
             class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-elevated hover:bg-slate-800 border border-hairline text-slate-200 font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
@@ -388,6 +408,13 @@
               <span class="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs sm:text-sm transition-colors">
                 Browse Firmware File
               </span>
+              <button
+                id="btn-dropzone-load-f411"
+                type="button"
+                class="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 font-mono font-semibold text-xs sm:text-sm transition-colors"
+              >
+                🔥 Load Flashed STM32F411RE Firmware
+              </button>
               <span class="text-xs font-mono text-slate-500">Accepts .elf · .axf · .out (32-bit LE ARM)</span>
             </div>
           </div>
@@ -1637,6 +1664,18 @@
       </section>
 
       <div id="fault-results" class="hidden space-y-4">
+        <!-- Live 8-Word Exception Stack Frame & HardFault Autopsy Blueprint SVG -->
+        <section class="rounded-lg bg-surface border border-hairline overflow-hidden" aria-label="8-Word Cortex-M Exception Stack Frame and SCB Fault Autopsy">
+          <div class="px-4 sm:px-5 py-2.5 border-b border-hairline flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="w-2 h-2 rounded-full bg-rose-400 animate-pulse" aria-hidden="true"></span>
+              <h3 class="text-xs sm:text-sm font-semibold text-slate-100">Live 8-Word Exception Stack Frame &amp; SCB Fault Autopsy</h3>
+            </div>
+            <span class="text-[11px] font-mono text-slate-400">Hardware stacked frame ($MSP/$PSP) → SCB Fault Bits → ELF Symbol</span>
+          </div>
+          <div id="fault-autopsy-stage" class="hw-stage p-3 sm:p-4"></div>
+        </section>
+
         <div class="rounded-lg bg-rose-950/30 border border-rose-500/40 p-4 space-y-2">
           <div class="text-[11px] uppercase tracking-wider font-mono text-rose-400 font-semibold">Primary Diagnosis</div>
           <p id="fault-diagnosis-text" class="text-sm sm:text-base font-mono font-semibold text-slate-100"></p>
@@ -1792,33 +1831,60 @@
 
       <!-- 1-Click Presets -->
       <div class="space-y-1.5">
-        <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Quick Connect Presets</div>
+        <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Quick Connect Presets (STM32F411RE Realtime + GDB)</div>
         <div class="flex flex-wrap gap-1.5 text-xs font-mono">
-          <button type="button" data-hw-preset="mock" class="px-2.5 py-1.5 rounded bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/45 text-teal-200 font-semibold">Mock STM32F411 (No Board)</button>
-          <button type="button" data-hw-preset="openocd" class="px-2.5 py-1.5 rounded bg-elevated hover:bg-slate-800 border border-hairline text-sky-300">OpenOCD :3333</button>
+          <button type="button" data-hw-preset="openocd_live" class="px-2.5 py-1.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/55 text-emerald-200 font-semibold">⚡ OpenOCD Live :6666 (STM32F411 · No Halt)</button>
+          <button type="button" data-hw-preset="mock" class="px-2.5 py-1.5 rounded bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/45 text-teal-200 font-semibold">Mock STM32F411 (Live Sim)</button>
+          <button type="button" data-hw-preset="openocd" class="px-2.5 py-1.5 rounded bg-elevated hover:bg-slate-800 border border-hairline text-sky-300">OpenOCD GDB :3333</button>
           <button type="button" data-hw-preset="stlink" class="px-2.5 py-1.5 rounded bg-elevated hover:bg-slate-800 border border-hairline text-slate-200">ST-Link :4242</button>
-          <button type="button" data-hw-preset="jlink" class="px-2.5 py-1.5 rounded bg-elevated hover:bg-slate-800 border border-hairline text-slate-200">J-Link :2331</button>
           <button type="button" data-hw-preset="qemu" class="px-2.5 py-1.5 rounded bg-elevated hover:bg-slate-800 border border-hairline text-amber-300">QEMU :1234</button>
         </div>
       </div>
 
+      <!-- STM32F411RE OpenOCD Quick Command -->
+      <div class="rounded-lg bg-[#0B0E14] border border-emerald-500/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+        <div class="min-w-0">
+          <span class="text-emerald-400 font-semibold">STM32F411RE + ST-Link:</span>
+          <code id="hw-openocd-cmd" class="text-slate-200 ml-1">openocd -f interface/stlink.cfg -f target/stm32f4x.cfg</code>
+        </div>
+        <button type="button" data-copy-cli="hw-openocd-cmd" class="px-2 py-0.5 rounded bg-elevated hover:bg-slate-800 border border-hairline text-slate-300 shrink-0">Copy</button>
+      </div>
+
       <!-- Custom TCP Endpoint -->
       <div class="grid grid-cols-12 gap-2.5 text-xs font-mono">
-        <label class="col-span-4 block space-y-1">
+        <label class="col-span-5 block space-y-1">
           <span class="text-slate-400">Adapter Mode</span>
           <select id="hw-input-mode" class="w-full px-2.5 py-1.5 rounded bg-elevated border border-hairline text-slate-100">
-            <option value="gdb_rsp" class="bg-slate-900">GDB RSP (TCP)</option>
-            <option value="mock" class="bg-slate-900">Mock STM32</option>
+            <option value="openocd_tcl" class="bg-slate-900">OpenOCD Live Tcl (:6666 · No Halt)</option>
+            <option value="gdb_rsp" class="bg-slate-900">GDB RSP (TCP :3333)</option>
+            <option value="mock" class="bg-slate-900">Mock STM32F411</option>
           </select>
         </label>
-        <label class="col-span-5 block space-y-1">
+        <label class="col-span-4 block space-y-1">
           <span class="text-slate-400">Host (Local/LAN)</span>
           <input id="hw-input-host" type="text" value="127.0.0.1" class="w-full px-2.5 py-1.5 rounded bg-elevated border border-hairline text-sky-300" />
         </label>
         <label class="col-span-3 block space-y-1">
           <span class="text-slate-400">Port</span>
-          <input id="hw-input-port" type="number" min="1" max="65535" value="3333" class="w-full px-2.5 py-1.5 rounded bg-elevated border border-hairline text-slate-100" />
+          <input id="hw-input-port" type="number" min="1" max="65535" value="6666" class="w-full px-2.5 py-1.5 rounded bg-elevated border border-hairline text-slate-100" />
         </label>
+      </div>
+
+      <!-- Realtime WebSocket Stream Bar -->
+      <div class="rounded-lg bg-elevated/70 border border-hairline px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+        <div class="flex items-center gap-2">
+          <span class="text-slate-300 font-semibold">Realtime Stream:</span>
+          <select id="hw-live-hz" class="px-2 py-1 rounded bg-[#0B0E14] border border-hairline text-sky-300">
+            <option value="2" class="bg-slate-900">2 Hz</option>
+            <option value="5" class="bg-slate-900">5 Hz</option>
+            <option value="10" selected class="bg-slate-900">10 Hz</option>
+            <option value="20" class="bg-slate-900">20 Hz</option>
+          </select>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button id="btn-hw-modal-live" type="button" class="px-3 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold">● Start Live</button>
+          <button id="btn-hw-mock-fault" type="button" class="px-2.5 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/45 text-rose-200" title="Chỉ dùng với Mock STM32: kích hoạt HardFault thử để xem Tab 4 tự động bắt crash">⚡ Mock Crash</button>
+        </div>
       </div>
 
       <div class="flex items-center justify-end gap-2">
@@ -1851,6 +1917,6 @@
     </div>
   </footer>
 
-  <script type="module" src="/static/js/app.js"></script>
+  <script type="module" src="/static/js/app.js?v=31"></script>
 </body>
 </html>

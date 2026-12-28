@@ -9,7 +9,8 @@ import {
   formatHumanBytes,
   formatSignedBytes,
   syncArtifactBadges,
-} from './app.js';
+} from './app.js?v=31';
+import { clientToSvgPoint, enhanceSchematicStage } from './schematic_engine.js?v=31';
 
 let treemapChart = null;
 let historyChart = null;
@@ -331,8 +332,17 @@ function renderSectionsTable(sections) {
       const lmaHtml = relocated
         ? `<span class="text-amber-300" title="Load address differs from runtime VMA (copied from Flash to SRAM at boot)">${escapeHtml(sec.lma)}</span>`
         : `<span class="text-slate-400">${escapeHtml(sec.lma)}</span>`;
+      const hlGroup = sec.name.startsWith('.text') || sec.name.includes('isr_vector')
+        ? 'text'
+        : sec.name.startsWith('.rodata')
+          ? 'rodata'
+          : sec.name.startsWith('.data') || sec.region === 'FLASH_AND_SRAM'
+            ? 'data'
+            : sec.name.startsWith('.bss')
+              ? 'bss'
+              : '';
       return `
-        <tr class="hover:bg-elevated/60 transition-colors">
+        <tr ${hlGroup ? `data-hl-group="${hlGroup}"` : ''} class="hover:bg-elevated/60 transition-colors">
           <td class="px-4 py-2.5 text-slate-100 font-medium">${escapeHtml(sec.name)}</td>
           <td class="px-4 py-2.5">${renderRegionBadge(sec.region)}</td>
           <td class="px-4 py-2.5 text-slate-300">${escapeHtml(sec.vma)}</td>
@@ -415,7 +425,7 @@ function renderSymbolsTable() {
   });
 }
 
-async function openDisasmModal(symbolName) {
+export async function openDisasmModal(symbolName, highlightAddrHex = null) {
   if (!appState.currentElfId || !symbolName) return;
   const modal = document.getElementById('disasm-modal');
   const titleEl = document.getElementById('disasm-title');
@@ -435,14 +445,22 @@ async function openDisasmModal(symbolName) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || `Disassembly failed (HTTP ${res.status})`);
 
+    const targetAddrClean = highlightAddrHex
+      ? '0x' + ((Number.parseInt(highlightAddrHex, 16) & ~1) >>> 0).toString(16).toUpperCase().padStart(8, '0')
+      : null;
+
     titleEl.textContent = `${data.symbol}() · ${data.start_address}`;
-    metaEl.textContent = `Section ${data.section} · ${formatExactBytes(data.size_bytes)} · Decoder: ${data.backend}`;
+    metaEl.textContent = `Section ${data.section} · ${formatExactBytes(data.size_bytes)} · Decoder: ${data.backend}${targetAddrClean ? ` · Crash PC: ${targetAddrClean}` : ''}`;
 
     tbody.innerHTML = (data.lines || [])
       .map((line) => {
         const isFlow = ['push', 'pop', 'bl', 'bx', 'b', 'sub', 'add'].includes(line.mnemonic);
+        const isCrashLine = targetAddrClean && String(line.address).toUpperCase() === targetAddrClean;
+        const rowCls = isCrashLine
+          ? 'bg-rose-950/60 border-l-2 border-rose-400'
+          : 'hover:bg-elevated/50';
         return `
-          <tr class="hover:bg-elevated/50">
+          <tr class="${rowCls}" ${isCrashLine ? 'data-crash-pc-row="1"' : ''}>
             <td class="px-3.5 py-1.5 text-slate-500">${escapeHtml(line.address)}</td>
             <td class="px-3.5 py-1.5 text-slate-400">${escapeHtml(line.raw_bytes)}</td>
             <td class="px-3.5 py-1.5 font-semibold ${isFlow ? 'text-sky-300' : 'text-emerald-300'}">${escapeHtml(line.mnemonic)}</td>
@@ -531,55 +549,69 @@ function _scaleDieHeight(bytes, limit, maxH) {
 function _applyBootFrameInPlace(data, bootSim) {
   const s = data.memory_summary;
   const bd = s.breakdown;
-  const dieYTop = 264;
-  const dieH = 372;
-  const dieBottom = dieYTop + dieH;
+  const chamberTop = 88;
+  const chamberH = 240;
+  const chamberBottom = chamberTop + chamberH;
 
   const dataRatio = bootSim ? bootSim.dataRatio : 1;
   const bssRatio = bootSim ? bootSim.bssRatio : 1;
   const isCopyingData = Boolean(bootSim && bootSim.stage === 'data');
   const isZeroingBss = Boolean(bootSim && bootSim.stage === 'bss');
 
-  const hDataSram = _scaleDieHeight(bd.data * dataRatio, s.sram_limit_bytes, dieH);
-  const hBssSram = _scaleDieHeight(bd.bss * bssRatio, s.sram_limit_bytes, dieH);
-  const yDataSram = dieBottom - hDataSram;
+  const stackReserveH = 44;
+  const availH = chamberH - stackReserveH - 8;
+  const hDataSram = _scaleDieHeight(bd.data * dataRatio, s.sram_limit_bytes, availH);
+  const hBssSram = _scaleDieHeight(bd.bss * bssRatio, s.sram_limit_bytes, Math.max(0, availH - hDataSram));
+  const yDataSram = chamberBottom - hDataSram;
   const yBssSram = yDataSram - hBssSram;
 
   const dataBar = document.getElementById('sim-sram-data-bar');
+  const dataEdge = document.getElementById('sim-sram-data-edge');
   const bssBar = document.getElementById('sim-sram-bss-bar');
+  const bssEdge = document.getElementById('sim-sram-bss-edge');
+
   if (dataBar) {
     dataBar.classList.toggle('sim-die-rect', !bootSim);
     dataBar.setAttribute('y', String(yDataSram));
     dataBar.setAttribute('height', String(hDataSram));
+  }
+  if (dataEdge) {
+    dataEdge.setAttribute('y', String(yDataSram));
+    dataEdge.setAttribute('height', String(hDataSram));
   }
   if (bssBar) {
     bssBar.classList.toggle('sim-die-rect', !bootSim);
     bssBar.setAttribute('y', String(yBssSram));
     bssBar.setAttribute('height', String(hBssSram));
   }
-
-  const coreStroke = isCopyingData ? '#f59e0b' : isZeroingBss ? '#2dd4bf' : '#38bdf8';
-  document.getElementById('sim-core-rect')?.setAttribute('stroke', coreStroke);
-  document.getElementById('sim-core-dot')?.setAttribute('fill', isCopyingData ? '#f59e0b' : '#38bdf8');
-
-  const titleEl = document.getElementById('sim-core-title');
-  const subEl = document.getElementById('sim-core-sub');
-  if (titleEl) titleEl.textContent = bootSim ? bootSim.phaseText : 'RUN: main()';
-  if (subEl) {
-    subEl.textContent = bootSim ? bootSim.subText : `ENTRY ${data.entry_point}`;
-    subEl.setAttribute('fill', isCopyingData ? '#fbbf24' : '#38bdf8');
+  if (bssEdge) {
+    bssEdge.setAttribute('y', String(yBssSram));
+    bssEdge.setAttribute('height', String(hBssSram));
   }
 
-  document.querySelectorAll('.sim-flash-bus-line').forEach((line) => {
-    line.setAttribute('stroke', isCopyingData ? '#f59e0b' : '#38bdf8');
-    line.setAttribute('stroke-width', isCopyingData ? '5' : '3');
-    line.setAttribute('class', `sim-flash-bus-line ${isCopyingData ? 'anim-bus-amber' : 'anim-bus-flow'}`);
-  });
-  document.querySelectorAll('.sim-sram-bus-line').forEach((line) => {
-    line.setAttribute('stroke', isCopyingData ? '#f59e0b' : '#2dd4bf');
-    line.setAttribute('stroke-width', isCopyingData || isZeroingBss ? '5' : '3');
-    line.setAttribute('class', `sim-sram-bus-line ${isCopyingData ? 'anim-bus-amber' : 'anim-bus-flow'}`);
-  });
+  const phaseEl = document.getElementById('sim-core-sub');
+  if (phaseEl) {
+    phaseEl.textContent = bootSim
+      ? `${bootSim.phaseText} · ${bootSim.subText}`
+      : `ENTRY ${data.entry_point} · ARMv7E-M`;
+    phaseEl.setAttribute('fill', isCopyingData ? '#F59E0B' : isZeroingBss ? '#2DD4BF' : '#38BDF8');
+  }
+
+  const pktFlashData = document.getElementById('pkt-flash-data');
+  const pktSramData = document.getElementById('pkt-sram-data');
+  const pktSramRw = document.getElementById('pkt-sram-rw');
+  if (pktFlashData) {
+    pktFlashData.setAttribute('stroke-width', isCopyingData ? '4' : '2.5');
+    pktFlashData.setAttribute('class', `sch-packet ${isCopyingData ? 'sch-flow-fast' : 'sch-flow-amber'}`);
+  }
+  if (pktSramData) {
+    pktSramData.setAttribute('stroke-width', isCopyingData ? '4' : '2.5');
+    pktSramData.setAttribute('class', `sch-packet ${isCopyingData ? 'sch-flow-fast' : 'sch-flow-amber'}`);
+  }
+  if (pktSramRw) {
+    pktSramRw.setAttribute('stroke-width', isZeroingBss ? '4' : '2.5');
+    pktSramRw.setAttribute('class', `sch-packet ${isZeroingBss ? 'sch-flow-fast' : 'sch-flow-rev'}`);
+  }
 }
 
 function renderSiliconStage(data) {
@@ -595,109 +627,505 @@ function renderSiliconStage(data) {
   const flashActive = treemapRegionFilter === 'FLASH';
   const sramActive = treemapRegionFilter === 'SRAM';
 
-  const dieYTop = 264;
-  const dieH = 372;
-  const dieBottom = dieYTop + dieH;
+  const chamberTop = 88;
+  const chamberH = 240;
+  const chamberBottom = chamberTop + chamberH;
 
-  const hText = _scaleDieHeight(bd.text, s.flash_limit_bytes, dieH);
-  const hRodata = _scaleDieHeight(bd.rodata, s.flash_limit_bytes, dieH);
-  const hDataFlash = _scaleDieHeight(bd.data, s.flash_limit_bytes, dieH);
-  const yText = dieBottom - hText;
+  // Proportional Flash stacked bars (y grows upward from chamberBottom = 328)
+  const hText = _scaleDieHeight(bd.text, s.flash_limit_bytes, chamberH);
+  const hRodata = _scaleDieHeight(bd.rodata, s.flash_limit_bytes, Math.max(0, chamberH - hText));
+  const hDataFlash = _scaleDieHeight(bd.data, s.flash_limit_bytes, Math.max(0, chamberH - hText - hRodata));
+  const yText = chamberBottom - hText;
   const yRodata = yText - hRodata;
   const yDataFlash = yRodata - hDataFlash;
+  const hFlashFree = Math.max(0, yDataFlash - chamberTop);
 
-  const hDataSram = _scaleDieHeight(bd.data, s.sram_limit_bytes, dieH);
-  const hBssSram = _scaleDieHeight(bd.bss, s.sram_limit_bytes, dieH);
-  const yDataSram = dieBottom - hDataSram;
+  // Proportional SRAM stacked bars (.data + .bss from bottom, MSP stack growing down from top)
+  const stackH = Math.min(56, Math.max(36, chamberH * 0.2));
+  const sramAvailH = chamberH - stackH;
+  const hDataSram = _scaleDieHeight(bd.data, s.sram_limit_bytes, chamberH);
+  const hBssSram = _scaleDieHeight(bd.bss, s.sram_limit_bytes, Math.max(0, chamberH - hDataSram));
+  const yDataSram = chamberBottom - hDataSram;
   const yBssSram = yDataSram - hBssSram;
+  const yStackBottom = chamberTop + stackH;
+  const hSramFree = Math.max(0, yBssSram - yStackBottom);
 
-  const flashBorder = s.flash_percent >= 90 ? '#f43f5e' : s.flash_percent >= 70 ? '#f59e0b' : flashActive ? '#38bdf8' : 'rgba(56,189,248,0.5)';
-  const sramBorder = s.sram_percent >= 90 ? '#f43f5e' : s.sram_percent >= 70 ? '#f59e0b' : sramActive ? '#2dd4bf' : 'rgba(45,212,191,0.5)';
+  const isCritical = s.flash_percent >= 90 || s.sram_percent >= 90;
+  const isSramOverlap = s.sram_percent >= 90 || hSramFree < 8;
+
+  const flashBorder = s.flash_percent >= 90 ? '#FB7185' : s.flash_percent >= 70 ? '#F59E0B' : flashActive ? '#38BDF8' : '#334155';
+  const sramBorder = s.sram_percent >= 90 ? '#FB7185' : s.sram_percent >= 70 ? '#F59E0B' : sramActive ? '#2DD4BF' : '#334155';
+
+  const target = appState.activeTarget;
+  const targetTitle = (target?.id || 'CORTEX-M4F').toUpperCase();
+  const flashBase = target?.flash_base || '0x08000000';
+  const sramBase = target?.sram_base || '0x20000000';
 
   const dataSec = (data.sections || []).find((sec) => sec.region === 'FLASH_AND_SRAM' || sec.name.startsWith('.data'));
-  const lmaStr = dataSec ? dataSec.lma : '0x08004704';
-  const vmaStr = dataSec ? dataSec.vma : '0x20000000';
+  const lmaStr = dataSec ? dataSec.lma : flashBase;
+  const vmaStr = dataSec ? dataSec.vma : sramBase;
+
+  // Dynamic rail tick Y positions (clamped cleanly so labels never overlap)
+  const railETextY = Math.min(314, Math.max(122, yText));
+  const railERodataY = Math.min(railETextY - 14, Math.max(108, yRodata));
+  const railSidataY = Math.min(railERodataY - 14, Math.max(96, yDataFlash));
+  const railEdataY = Math.min(314, Math.max(182, yDataSram));
+  const railEbssY = Math.min(railEdataY - 14, Math.max(166, yBssSram));
 
   stage.innerHTML = `
-    <div class="pcb-sim-frame max-w-[1060px] mx-auto">
-      <img src="/static/img/mcu_pcb_board.jpg" alt="ARM Cortex-M MCU PCB with Flash and SRAM modules" class="pcb-sim-photo" />
-      <svg viewBox="0 0 1600 900" class="pcb-sim-svg" role="img" aria-label="Live data-driven Flash and SRAM die fill simulation overlaid on Cortex-M PCB">
+    <div class="svg-schematic-frame max-w-[1060px] mx-auto">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" role="img" aria-label="Live ARM Cortex-M Microarchitecture and Memory Bus Schematic">
         <defs>
-          <linearGradient id="flashGlow" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.92" />
-            <stop offset="100%" stop-color="#0284c7" stop-opacity="0.88" />
-          </linearGradient>
-          <linearGradient id="sramGlow" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.92" />
-            <stop offset="100%" stop-color="#0f766e" stop-opacity="0.88" />
-          </linearGradient>
+          <pattern id="elf-hatch-unused" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line x1="0" y1="0" x2="0" y2="8" stroke="#334155" stroke-width="1" stroke-opacity="0.45" />
+          </pattern>
+          <pattern id="elf-hatch-fault" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+            <line x1="0" y1="0" x2="0" y2="8" stroke="#FB7185" stroke-width="1.5" stroke-opacity="0.6" />
+          </pattern>
+          <filter id="elf-glow-led" x="-60%" y="-60%" width="220%" height="220%">
+            <feGaussianBlur stdDeviation="2.5" result="blur" />
+            <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+          </filter>
+          <filter id="elf-glow-sig" x="-20%" y="-60%" width="140%" height="220%">
+            <feGaussianBlur stdDeviation="2" result="blur" />
+            <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+          </filter>
         </defs>
 
-        <!-- LEFT FLASH BUS TRACES -->
-        <g opacity="0.85">
-          <line x1="394" y1="395" x2="628" y2="395" stroke="#38bdf8" stroke-width="3" class="sim-flash-bus-line anim-bus-flow" />
-          <line x1="394" y1="450" x2="628" y2="450" stroke="#38bdf8" stroke-width="3" class="sim-flash-bus-line anim-bus-flow" />
-          <line x1="394" y1="505" x2="628" y2="505" stroke="#38bdf8" stroke-width="3" class="sim-flash-bus-line anim-bus-flow" />
+        <!-- Blueprint Corner Fiducials -->
+        <g stroke="#334155" stroke-width="1" fill="none" opacity="0.55">
+          <path d="M 8 16 V 8 H 16" /><path d="M 944 8 H 952 V 16" />
+          <path d="M 8 404 V 412 H 16" /><path d="M 944 412 H 952 V 404" />
         </g>
 
-        <!-- RIGHT SRAM BUS TRACES -->
-        <g opacity="0.85">
-          <line x1="972" y1="395" x2="1206" y2="395" stroke="#2dd4bf" stroke-width="3" class="sim-sram-bus-line anim-bus-flow" />
-          <line x1="972" y1="450" x2="1206" y2="450" stroke="#2dd4bf" stroke-width="3" class="sim-sram-bus-line anim-bus-flow" />
-          <line x1="972" y1="505" x2="1206" y2="505" stroke="#2dd4bf" stroke-width="3" class="sim-sram-bus-line anim-bus-flow" />
+        <!-- LEFT BUS: FLASH <-> CORE -->
+        <g id="bus-flash-core">
+          <g id="trace-flash-data" class="cursor-pointer" data-hl-group="data"
+             data-tip-badge="BUS · BOOT COPY LMA" data-tip-accent="#F59E0B"
+             data-tip-title=".DATA Load Memory Address (Flash → Core)"
+             data-tip-body="Giá trị khởi tạo ban đầu của biến toàn cục (.data) được cất cố định trong Flash. Khi bật nguồn, Reset_Handler đọc qua bus này rồi ghi sang SRAM VMA."
+             data-tip-metrics="Kích thước=${formatExactBytes(bd.data)} | LMA=${escapeHtml(lmaStr)}"
+             data-tip-learn="lma_vma" data-tip-hint="Bấm 'Replay Boot Copy' để xem copy 60fps">
+            <path d="M 232 156 H 336" stroke="transparent" stroke-width="14" />
+            <path d="M 232 156 H 336" class="sch-trace" />
+            <path d="M 232 156 H 336" class="sch-carrier" stroke="#F59E0B" />
+            <path id="pkt-flash-data" d="M 232 156 H 336" class="sch-packet sch-flow-amber" stroke="#F59E0B" filter="url(#elf-glow-sig)" />
+            <polygon points="324,152 330,156 324,160" fill="#F59E0B" />
+            <circle cx="232" cy="156" r="3" fill="#090D16" stroke="#F59E0B" stroke-width="1.5" />
+            <circle cx="336" cy="156" r="3" fill="#090D16" stroke="#F59E0B" stroke-width="1.5" />
+            <text x="284" y="148" text-anchor="middle" class="sch-bus" fill="#F59E0B">.DATA LMA</text>
+          </g>
+          <g id="trace-flash-dcode" class="cursor-pointer" data-hl-group="rodata"
+             data-tip-badge="AHB-LITE · D-CODE BUS" data-tip-accent="#38BDF8"
+             data-tip-title="D-Code Bus (Constant Data Fetch)"
+             data-tip-body="Bus dữ liệu tách riêng theo kiến trúc Harvard của Cortex-M: cho phép CPU đọc hằng số (.rodata, chuỗi, lookup table) song song với lệnh máy mà không bị nghẽn."
+             data-tip-metrics=".rodata=${formatHumanBytes(bd.rodata)} (${formatExactBytes(bd.rodata)})">
+            <path d="M 232 204 H 336" stroke="transparent" stroke-width="14" />
+            <path d="M 232 204 H 336" class="sch-trace" />
+            <path d="M 232 204 H 336" class="sch-carrier" stroke="#38BDF8" />
+            <path id="pkt-flash-dcode" d="M 232 204 H 336" class="sch-packet sch-flow-slow" stroke="#38BDF8" filter="url(#elf-glow-sig)" />
+            <polygon points="324,200 330,204 324,208" fill="#38BDF8" opacity="0.85" />
+            <circle cx="232" cy="204" r="3" fill="#090D16" stroke="#38BDF8" stroke-width="1.5" />
+            <circle cx="336" cy="204" r="3" fill="#090D16" stroke="#38BDF8" stroke-width="1.5" />
+            <text x="284" y="196" text-anchor="middle" class="sch-bus" fill="#94A3B8">D-CODE</text>
+          </g>
+          <g id="trace-flash-icode" class="cursor-pointer" data-hl-group="text"
+             data-tip-badge="AHB-LITE · I-CODE BUS" data-tip-accent="#38BDF8"
+             data-tip-title="I-Code Bus (Instruction Fetch XIP)"
+             data-tip-body="Bus nạp lệnh Thumb-16/32 trực tiếp từ vùng Flash .text (Execute-in-Place) vào tầng FETCH của 3-Stage Pipeline."
+             data-tip-metrics=".text=${formatHumanBytes(bd.text)} | Entry=${escapeHtml(data.entry_point)}">
+            <path d="M 232 276 H 280 V 252 H 336" stroke="transparent" stroke-width="14" />
+            <path d="M 232 276 H 280 V 252 H 336" class="sch-trace" />
+            <path d="M 232 276 H 280 V 252 H 336" class="sch-carrier" stroke="#38BDF8" />
+            <path id="pkt-flash-icode" d="M 232 276 H 280 V 252 H 336" class="sch-packet sch-flow-fwd" stroke="#38BDF8" filter="url(#elf-glow-sig)" />
+            <polygon points="324,248 330,252 324,256" fill="#38BDF8" />
+            <circle cx="280" cy="276" r="2" fill="#38BDF8" /><circle cx="280" cy="252" r="2" fill="#38BDF8" />
+            <circle cx="232" cy="276" r="3" fill="#090D16" stroke="#38BDF8" stroke-width="1.5" />
+            <circle cx="336" cy="252" r="3" fill="#090D16" stroke="#38BDF8" stroke-width="1.5" />
+            <text x="308" y="244" text-anchor="middle" class="sch-bus" fill="#38BDF8">I-CODE</text>
+          </g>
         </g>
 
-        <!-- LEFT FLASH DIE SILICON CHAMBER -->
-        <g data-die-filter="FLASH" class="cursor-pointer">
-          <rect x="196" y="${dieYTop}" width="190" height="${dieH}" rx="8" fill="#090d16" fill-opacity="0.72" stroke="${flashBorder}" stroke-width="${flashActive ? 4 : 2.5}" />
-          <rect x="200" y="${yText}" width="182" height="${hText}" fill="url(#flashGlow)" class="sim-die-rect" />
-          <rect x="200" y="${yRodata}" width="182" height="${hRodata}" fill="#67e8f9" fill-opacity="0.9" class="sim-die-rect" />
-          <rect x="200" y="${yDataFlash}" width="182" height="${hDataFlash}" fill="#f59e0b" class="sim-die-rect" />
-          <text x="291" y="246" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700">FLASH DIE</text>
-          <text x="291" y="308" text-anchor="middle" fill="#f8fafc" font-family="JetBrains Mono, monospace" font-size="30" font-weight="700">${s.flash_percent.toFixed(1)}%</text>
-          <text x="291" y="338" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono, monospace" font-size="17">${formatHumanBytes(s.flash_used_bytes)}</text>
-          <text x="291" y="362" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="14">/ ${formatHumanBytes(s.flash_limit_bytes)}</text>
-          <text x="291" y="672" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="15">LMA ${escapeHtml(lmaStr)}</text>
+        <!-- RIGHT BUS: CORE <-> SRAM -->
+        <g id="bus-core-sram">
+          <g id="trace-sram-stack" class="cursor-pointer" data-hl-group="stack"
+             data-tip-badge="SYSTEM BUS · STACK POINTER" data-tip-accent="#2DD4BF"
+             data-tip-title="MSP / PSP Stack Traffic"
+             data-tip-body="Mỗi lần gọi hàm (PUSH/POP) hoặc nhận ngắt (8-word Hardware Exception Frame = 32 B), CPU đẩy dữ liệu đi xuống từ đỉnh RAM (_estack)."
+             data-tip-learn="stack_frame" data-tip-hint="Kéo thanh ↕ bên khối STACK (MSP) để mô phỏng tràn Stack!">
+            <path d="M 624 156 H 672 V 120 H 728" stroke="transparent" stroke-width="14" />
+            <path d="M 624 156 H 672 V 120 H 728" class="sch-trace" />
+            <path d="M 624 156 H 672 V 120 H 728" class="sch-carrier" stroke="#2DD4BF" />
+            <path id="pkt-sram-stack" d="M 624 156 H 672 V 120 H 728" class="sch-packet sch-flow-fwd" stroke="#2DD4BF" filter="url(#elf-glow-sig)" />
+            <polygon points="716,116 722,120 716,124" fill="#2DD4BF" />
+            <circle cx="672" cy="156" r="2" fill="#2DD4BF" /><circle cx="672" cy="120" r="2" fill="#2DD4BF" />
+            <circle cx="624" cy="156" r="3" fill="#090D16" stroke="#2DD4BF" stroke-width="1.5" />
+            <circle cx="728" cy="120" r="3" fill="#090D16" stroke="#2DD4BF" stroke-width="1.5" />
+            <text x="676" y="110" text-anchor="middle" class="sch-bus" fill="#2DD4BF">SP / STACK</text>
+          </g>
+          <g id="trace-sram-rw" class="cursor-pointer" data-hl-group="bss"
+             data-tip-badge="SYSTEM BUS · SRAM R/W" data-tip-accent="#2DD4BF"
+             data-tip-title="AHB System Bus (SRAM Read / Write)"
+             data-tip-body="Bus truy cập biến toàn cục (.bss, .data) và Heap trong SRAM với tốc độ 1 chu kỳ xung nhịp (zero wait-state)."
+             data-tip-metrics=".bss=${formatHumanBytes(bd.bss)} | Tổng SRAM=${formatHumanBytes(s.sram_used_bytes)}"
+             data-tip-learn="bss_nobits">
+            <path d="M 624 204 H 728" stroke="transparent" stroke-width="14" />
+            <path d="M 624 204 H 728" class="sch-trace" />
+            <path d="M 624 204 H 728" class="sch-carrier" stroke="#2DD4BF" />
+            <path id="pkt-sram-rw" d="M 624 204 H 728" class="sch-packet sch-flow-rev" stroke="#2DD4BF" filter="url(#elf-glow-sig)" />
+            <polygon points="636,200 630,204 636,208" fill="#2DD4BF" opacity="0.85" />
+            <polygon points="716,200 722,204 716,208" fill="#2DD4BF" opacity="0.85" />
+            <circle cx="624" cy="204" r="3" fill="#090D16" stroke="#2DD4BF" stroke-width="1.5" />
+            <circle cx="728" cy="204" r="3" fill="#090D16" stroke="#2DD4BF" stroke-width="1.5" />
+            <text x="676" y="196" text-anchor="middle" class="sch-bus" fill="#94A3B8">AHB R/W</text>
+          </g>
+          <g id="trace-sram-data" class="cursor-pointer" data-hl-group="data"
+             data-tip-badge="BUS · BOOT COPY VMA" data-tip-accent="#F59E0B"
+             data-tip-title=".DATA Virtual Memory Address (Core → SRAM)"
+             data-tip-body="Đích đến của quá trình copy .data lúc khởi động. Sau khi copy xong, mọi thao tác đọc/ghi biến toàn cục có giá trị khởi tạo sẽ diễn ra tại địa chỉ VMA trong SRAM này."
+             data-tip-metrics="VMA=${escapeHtml(vmaStr)} | Size=${formatExactBytes(bd.data)}"
+             data-tip-learn="lma_vma">
+            <path d="M 624 252 H 672 V 312 H 728" stroke="transparent" stroke-width="14" />
+            <path d="M 624 252 H 672 V 312 H 728" class="sch-trace" />
+            <path d="M 624 252 H 672 V 312 H 728" class="sch-carrier" stroke="#F59E0B" />
+            <path id="pkt-sram-data" d="M 624 252 H 672 V 312 H 728" class="sch-packet sch-flow-amber" stroke="#F59E0B" filter="url(#elf-glow-sig)" />
+            <polygon points="716,308 722,312 716,316" fill="#F59E0B" />
+            <circle cx="672" cy="252" r="2" fill="#F59E0B" /><circle cx="672" cy="312" r="2" fill="#F59E0B" />
+            <circle cx="624" cy="252" r="3" fill="#090D16" stroke="#F59E0B" stroke-width="1.5" />
+            <circle cx="728" cy="312" r="3" fill="#090D16" stroke="#F59E0B" stroke-width="1.5" />
+            <text x="676" y="326" text-anchor="middle" class="sch-bus" fill="#F59E0B">.DATA VMA</text>
+          </g>
         </g>
 
-        <!-- CENTER CORTEX-M CORE DIE TELEMETRY -->
-        <g>
-          <rect id="sim-core-rect" x="642" y="292" width="316" height="316" rx="14" fill="#090d16" fill-opacity="0.62" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="2.5" />
-          <circle id="sim-core-dot" cx="672" cy="322" r="7" fill="#38bdf8" class="anim-core-pulse" />
-          <text x="800" y="395" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="18" font-weight="600">${escapeHtml(appState.activeTarget?.id?.toUpperCase() || 'CORTEX-M4')}</text>
-          <text id="sim-core-title" x="800" y="446" text-anchor="middle" fill="#f8fafc" font-family="JetBrains Mono, monospace" font-size="28" font-weight="700">RUN: main()</text>
-          <text id="sim-core-sub" x="800" y="484" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="18">ENTRY ${escapeHtml(data.entry_point)}</text>
-          <text x="800" y="544" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="15">.data: ${formatExactBytes(bd.data)} · .bss: ${formatExactBytes(bd.bss)}</text>
+        <!-- LEFT: FLASH DIE (Clickable Treemap Filter) -->
+        <g id="die-flash" data-die-filter="FLASH" class="cursor-pointer">
+          <rect x="16" y="24" width="216" height="344" rx="8" fill="#0F172A" stroke="${flashBorder}" stroke-width="${flashActive ? 2.5 : 1.5}" />
+          <rect x="28" y="38" width="8" height="8" rx="2" fill="#38BDF8" />
+          <text x="44" y="46" class="sch-title" fill="#F8FAFC">FLASH DIE</text>
+          <rect x="176" y="35" width="44" height="15" rx="3" fill="#090D16" stroke="#334155" stroke-width="1" />
+          <text x="198" y="45" text-anchor="middle" class="sch-sub" fill="#38BDF8">${s.flash_percent.toFixed(1)}%</text>
+          <text x="28" y="62" class="sch-mono" font-size="10.5" fill="#38BDF8">${escapeHtml(flashBase)}</text>
+          <text x="220" y="62" text-anchor="end" class="sch-rail" fill="#94A3B8">${formatHumanBytes(s.flash_used_bytes)} / ${formatHumanBytes(s.flash_limit_bytes)}</text>
+          <line x1="16" y1="72" x2="232" y2="72" stroke="#334155" stroke-width="1.5" />
+
+          <rect x="24" y="80" width="144" height="256" rx="4" fill="#090D16" stroke="#334155" stroke-width="1.5" />
+
+          ${hFlashFree > 4 ? `
+          <g id="bar-flash-free"
+             data-tip-badge="FLASH · FREE SPACE" data-tip-accent="#94A3B8"
+             data-tip-title="Dung lượng Flash còn trống"
+             data-tip-body="Vùng bộ nhớ không bay hơi còn lại cho tính năng mới, bảng hằng số, hoặc phân vùng OTA / NVM Config."
+             data-tip-metrics="Còn trống=${formatHumanBytes(Math.max(0, s.flash_limit_bytes - s.flash_used_bytes))} | Đã dùng=${s.flash_percent.toFixed(2)}%">
+            <rect x="32" y="${chamberTop}" width="128" height="${hFlashFree}" rx="2" fill="url(#elf-hatch-unused)" stroke="#334155" stroke-width="1" stroke-dasharray="3 3" />
+            ${hFlashFree >= 22 ? `<text x="96" y="${chamberTop + hFlashFree / 2 + 3}" text-anchor="middle" class="sch-sub" fill="#94A3B8">FREE ${formatHumanBytes(Math.max(0, s.flash_limit_bytes - s.flash_used_bytes))}</text>` : ''}
+          </g>` : ''}
+
+          ${hDataFlash > 0 ? `
+          <g id="bar-data-flash" data-hl-group="data" data-drill-section=".data"
+             data-tip-badge="FLASH · LMA COPY" data-tip-accent="#F59E0B"
+             data-tip-title=".data (Bản lưu gốc trong Flash)"
+             data-tip-body="Biến toàn cục có khởi tạo khác 0 chiếm dụng CẢ Flash (LMA) lẫn SRAM (VMA). Click để lọc bảng Symbols theo .data."
+             data-tip-metrics="Size=${formatExactBytes(bd.data)} | LMA=${escapeHtml(lmaStr)}"
+             data-tip-learn="lma_vma" data-tip-hint="Click để lọc Symbols của .data">
+            <rect x="32" y="${yDataFlash}" width="128" height="${hDataFlash}" rx="2" fill="#F59E0B" fill-opacity="0.22" stroke="#F59E0B" stroke-width="1.5" class="sim-die-rect" />
+            <rect x="32" y="${yDataFlash}" width="4" height="${hDataFlash}" rx="1" fill="#F59E0B" />
+            ${hDataFlash >= 16 ? `<text x="98" y="${yDataFlash + hDataFlash / 2 + 3}" text-anchor="middle" class="sch-sec" font-size="9.5" fill="#F8FAFC">.data ${formatHumanBytes(bd.data)}</text>` : ''}
+          </g>` : ''}
+
+          ${hRodata > 0 ? `
+          <g id="bar-rodata" data-hl-group="rodata" data-drill-section=".rodata"
+             data-tip-badge="FLASH · READ-ONLY" data-tip-accent="#38BDF8"
+             data-tip-title=".rodata (Hằng số, chuỗi & bảng tra)"
+             data-tip-body="Dữ liệu khai báo const nằm cố định trong Flash, không tốn một byte SRAM nào khi chạy."
+             data-tip-metrics="Size=${formatHumanBytes(bd.rodata)} (${formatExactBytes(bd.rodata)})"
+             data-tip-hint="Click để lọc Symbols của .rodata">
+            <rect x="32" y="${yRodata}" width="128" height="${hRodata}" rx="2" fill="#38BDF8" fill-opacity="0.14" stroke="#38BDF8" stroke-width="1.5" stroke-opacity="0.85" class="sim-die-rect" />
+            <rect x="32" y="${yRodata}" width="4" height="${hRodata}" rx="1" fill="#38BDF8" fill-opacity="0.7" />
+            ${hRodata >= 18 ? `<text x="98" y="${yRodata + hRodata / 2 + 3}" text-anchor="middle" class="sch-sec" font-size="10" fill="#F8FAFC">.rodata ${formatHumanBytes(bd.rodata)}</text>` : ''}
+          </g>` : ''}
+
+          ${hText > 0 ? `
+          <g id="bar-text" data-hl-group="text" data-drill-section=".text"
+             data-tip-badge="FLASH · EXECUTABLE CODE" data-tip-accent="#38BDF8"
+             data-tip-title=".text (Mã máy Thumb & Vector Table)"
+             data-tip-body="Chứa toàn bộ mã lệnh máy của các hàm và bảng vector ngắt. CPU nạp trực tiếp qua bus I-CODE."
+             data-tip-metrics="Size=${formatHumanBytes(bd.text)} (${formatExactBytes(bd.text)})"
+             data-tip-hint="Click để lọc Symbols của .text">
+            <rect x="32" y="${yText}" width="128" height="${hText}" rx="2" fill="#38BDF8" fill-opacity="0.25" stroke="#38BDF8" stroke-width="1.5" class="sim-die-rect" />
+            <rect x="32" y="${yText}" width="4" height="${hText}" rx="1" fill="#38BDF8" />
+            ${hText >= 18 ? `<text x="98" y="${yText + hText / 2 + 3}" text-anchor="middle" class="sch-sec" font-size="10.5" fill="#F8FAFC">.text ${formatHumanBytes(bd.text)}</text>` : ''}
+          </g>` : ''}
+
+          <g id="flash-symbol-rail">
+            <line x1="168" y1="88" x2="173" y2="88" stroke="#334155" stroke-width="1.5" /><text x="176" y="91" class="sch-rail" fill="#94A3B8">_eflash</text>
+            <line x1="168" y1="${railSidataY}" x2="173" y2="${railSidataY}" stroke="#F59E0B" stroke-width="1.5" /><text x="176" y="${railSidataY + 3}" class="sch-rail" fill="#F59E0B">_sidata</text>
+            <line x1="168" y1="${railERodataY}" x2="173" y2="${railERodataY}" stroke="#38BDF8" stroke-width="1.5" /><text x="176" y="${railERodataY + 3}" class="sch-rail" fill="#94A3B8">_erodata</text>
+            <line x1="168" y1="${railETextY}" x2="173" y2="${railETextY}" stroke="#38BDF8" stroke-width="1.5" /><text x="176" y="${railETextY + 3}" class="sch-rail" fill="#38BDF8">_etext</text>
+            <line x1="168" y1="328" x2="173" y2="328" stroke="#38BDF8" stroke-width="1.5" /><text x="176" y="331" class="sch-rail" fill="#94A3B8">_stext</text>
+          </g>
+
+          <line x1="16" y1="344" x2="232" y2="344" stroke="#334155" stroke-width="1" />
+          <text x="28" y="360" class="sch-rail" fill="#94A3B8">LMA ${escapeHtml(lmaStr)}</text>
+          <text x="220" y="360" text-anchor="end" class="sch-rail" fill="#38BDF8">RO / XIP</text>
         </g>
 
-        <!-- RIGHT SRAM DIE SILICON CHAMBER -->
-        <g data-die-filter="SRAM" class="cursor-pointer">
-          <rect x="1214" y="${dieYTop}" width="190" height="${dieH}" rx="8" fill="#090d16" fill-opacity="0.72" stroke="${sramBorder}" stroke-width="${sramActive ? 4 : 2.5}" />
-          <rect id="sim-sram-data-bar" x="1218" y="${yDataSram}" width="182" height="${hDataSram}" fill="#f59e0b" class="sim-die-rect" />
-          <rect id="sim-sram-bss-bar" x="1218" y="${yBssSram}" width="182" height="${hBssSram}" fill="url(#sramGlow)" class="sim-die-rect" />
-          <text x="1309" y="246" text-anchor="middle" fill="#2dd4bf" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700">SRAM DIE</text>
-          <text x="1309" y="308" text-anchor="middle" fill="#f8fafc" font-family="JetBrains Mono, monospace" font-size="30" font-weight="700">${s.sram_percent.toFixed(1)}%</text>
-          <text x="1309" y="338" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono, monospace" font-size="17">${formatHumanBytes(s.sram_used_bytes)}</text>
-          <text x="1309" y="362" text-anchor="middle" fill="#64748b" font-family="JetBrains Mono, monospace" font-size="14">/ ${formatHumanBytes(s.sram_limit_bytes)}</text>
-          <text x="1309" y="672" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="15">VMA ${escapeHtml(vmaStr)}</text>
+        <!-- CENTER: ARM CORTEX-M CORE LQFP-48 -->
+        <g id="mcu-core">
+          <text x="480" y="36" text-anchor="middle" class="sch-sub" fill="#94A3B8" letter-spacing="0.12em">SWD / SYSCLK · CLICK DIE TO FILTER TREEMAP</text>
+          <text x="480" y="354" text-anchor="middle" class="sch-sub" fill="#94A3B8" letter-spacing="0.12em">${escapeHtml(targetTitle)} · LQFP-48</text>
+
+          <g fill="#0F172A" stroke="#334155" stroke-width="1.5">
+            <rect x="392" y="48" width="8" height="16" rx="1" /><rect x="416" y="48" width="8" height="16" rx="1" />
+            <rect x="440" y="48" width="8" height="16" rx="1" /><rect x="464" y="48" width="8" height="16" rx="1" />
+            <rect x="488" y="48" width="8" height="16" rx="1" /><rect x="512" y="48" width="8" height="16" rx="1" />
+            <rect x="536" y="48" width="8" height="16" rx="1" stroke="#94A3B8" /><rect x="560" y="48" width="8" height="16" rx="1" stroke="#94A3B8" />
+            <rect x="392" y="320" width="8" height="16" rx="1" /><rect x="416" y="320" width="8" height="16" rx="1" />
+            <rect x="440" y="320" width="8" height="16" rx="1" /><rect x="464" y="320" width="8" height="16" rx="1" />
+            <rect x="488" y="320" width="8" height="16" rx="1" /><rect x="512" y="320" width="8" height="16" rx="1" />
+            <rect x="536" y="320" width="8" height="16" rx="1" /><rect x="560" y="320" width="8" height="16" rx="1" />
+            <rect x="336" y="104" width="16" height="8" rx="1" /><rect x="336" y="128" width="16" height="8" rx="1" />
+            <rect x="336" y="152" width="16" height="8" rx="1" stroke="#F59E0B" /><rect x="336" y="176" width="16" height="8" rx="1" />
+            <rect x="336" y="200" width="16" height="8" rx="1" stroke="#38BDF8" /><rect x="336" y="224" width="16" height="8" rx="1" />
+            <rect x="336" y="248" width="16" height="8" rx="1" stroke="#38BDF8" /><rect x="336" y="272" width="16" height="8" rx="1" />
+            <rect x="608" y="104" width="16" height="8" rx="1" /><rect x="608" y="128" width="16" height="8" rx="1" />
+            <rect x="608" y="152" width="16" height="8" rx="1" stroke="#2DD4BF" /><rect x="608" y="176" width="16" height="8" rx="1" />
+            <rect x="608" y="200" width="16" height="8" rx="1" stroke="#2DD4BF" /><rect x="608" y="224" width="16" height="8" rx="1" />
+            <rect x="608" y="248" width="16" height="8" rx="1" stroke="#F59E0B" /><rect x="608" y="272" width="16" height="8" rx="1" />
+          </g>
+
+          <rect x="352" y="64" width="256" height="256" rx="8" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+          <rect x="360" y="72" width="240" height="240" rx="4" fill="#090D16" stroke="#334155" stroke-width="1.5" />
+
+          <g id="core-fault-ring" opacity="${isCritical ? 1 : 0}" class="${isCritical ? 'sch-fault-pulse' : ''}">
+            <rect x="352" y="64" width="256" height="256" rx="8" fill="none" stroke="#FB7185" stroke-width="2.5" />
+          </g>
+
+          <circle cx="372" cy="84" r="3.5" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+          <text x="382" y="87" class="sch-sub" fill="#94A3B8">LQFP-48</text>
+
+          <g id="core-fault-led" opacity="${isCritical ? 1 : 0.28}" class="${isCritical ? 'sch-fault-pulse' : ''}">
+            <text x="536" y="87" text-anchor="end" class="sch-sub" fill="${isCritical ? '#FB7185' : '#94A3B8'}">FLT</text>
+            <circle cx="544" cy="84" r="3" fill="#FB7185" />
+          </g>
+
+          <g id="core-status-led">
+            <text x="576" y="87" text-anchor="end" class="sch-sub" fill="#94A3B8">RUN</text>
+            <circle cx="586" cy="84" r="7.5" fill="#2DD4BF" fill-opacity="0.28" class="sch-led-halo" filter="url(#elf-glow-led)" />
+            <circle cx="586" cy="84" r="3.5" fill="#2DD4BF" stroke="#F8FAFC" stroke-width="0.75" stroke-opacity="0.6" />
+          </g>
+
+          <text x="480" y="101" text-anchor="middle" class="sch-mono" font-size="12" font-weight="700" fill="#F8FAFC" letter-spacing="0.06em">${escapeHtml(targetTitle)}</text>
+          <text id="sim-core-sub" x="480" y="112" text-anchor="middle" class="sch-mono" font-size="7.5" fill="#38BDF8" letter-spacing="0.08em">ENTRY ${escapeHtml(data.entry_point)} · ARMv7E-M</text>
+
+          <g stroke="#334155" stroke-width="1" fill="none">
+            <line x1="436" y1="150" x2="436" y2="158" /><line x1="552" y1="150" x2="552" y2="158" />
+            <line x1="422" y1="194" x2="422" y2="202" /><line x1="538" y1="194" x2="538" y2="202" />
+            <line x1="422" y1="226" x2="422" y2="234" /><line x1="538" y1="226" x2="538" y2="234" />
+            <line x1="398" y1="258" x2="398" y2="266" /><line x1="480" y1="258" x2="480" y2="266" /><line x1="548" y1="258" x2="548" y2="266" />
+          </g>
+
+          <g id="core-nvic" class="cursor-pointer"
+             data-tip-badge="CORE · INTERRUPT CONTROLLER" data-tip-accent="#38BDF8"
+             data-tip-title="NVIC & SCB (System Control Block)"
+             data-tip-body="Bộ điều khiển ngắt lồng nhau hỗ trợ tới 240 IRQ, thanh ghi VTOR định vị bảng vector, và các thanh ghi chẩn đoán lỗi CFSR/HFSR."
+             data-tip-learn="thumb_bit">
+            <rect x="368" y="118" width="136" height="32" rx="3" fill="#0F172A" stroke="#334155" stroke-width="1" />
+            <rect x="368" y="118" width="3" height="32" rx="1" fill="#38BDF8" />
+            <text x="437" y="131" text-anchor="middle" class="sch-blk-title" fill="#F8FAFC">NVIC / SCB</text>
+            <text x="437" y="143" text-anchor="middle" class="sch-blk-sub" fill="#94A3B8">240 IRQ · VTOR · SysTick</text>
+          </g>
+          <g id="core-debug" class="cursor-pointer"
+             data-tip-badge="CORE · DEBUG PORT" data-tip-accent="#94A3B8"
+             data-tip-title="SWD / DAP (Serial Wire Debug)"
+             data-tip-body="Cổng nạp & gỡ lỗi 2 dây (SWDIO + SWCLK) kết nối ST-Link/J-Link/OpenOCD, cho phép đọc/ghi thanh ghi sống qua Live Hardware Bridge."
+             data-tip-hint="Mở HW Bridge trên Header để kết nối">
+            <rect x="512" y="118" width="80" height="32" rx="3" fill="#0F172A" stroke="#334155" stroke-width="1" />
+            <rect x="589" y="118" width="3" height="32" rx="1" fill="#94A3B8" />
+            <text x="551" y="131" text-anchor="middle" class="sch-blk-title" fill="#F8FAFC">SWD / DAP</text>
+            <text x="551" y="143" text-anchor="middle" class="sch-blk-sub" fill="#94A3B8">ITM · DWT · FPB</text>
+          </g>
+
+          <g id="core-pipeline" class="cursor-pointer"
+             data-tip-badge="CORE · EXECUTION PIPELINE" data-tip-accent="#F59E0B"
+             data-tip-title="3-Stage Pipeline (Fetch → Decode → Execute)"
+             data-tip-body="Cortex-M3/M4 thực thi song song 3 tầng: nạp lệnh tiếp theo từ Flash trong lúc giải mã lệnh trước và thực thi lệnh hiện tại (PC luôn đi trước 4 byte)."
+             data-tip-hint="Click để chuyển từng nhịp FETCH → DECODE → EXECUTE">
+            <rect x="368" y="158" width="224" height="36" rx="3" fill="#0F172A" stroke="#334155" stroke-width="1" />
+            <text id="pipe-header-label" x="480" y="168" text-anchor="middle" class="sch-blk-sub" fill="#94A3B8" letter-spacing="0.12em">3-STAGE PIPELINE (CLICK TO STEP)</text>
+            <rect id="pipe-box-1" x="374" y="173" width="64" height="16" rx="2" fill="#38BDF8" stroke="#38BDF8" stroke-width="1" class="sch-pipe-s1" />
+            <text x="406" y="184" text-anchor="middle" class="sch-mono" font-size="8" font-weight="700" fill="#F8FAFC">FETCH</text>
+            <path d="M 441 181 H 445 M 443 179 L 445 181 L 443 183" fill="none" stroke="#94A3B8" stroke-width="1" />
+            <rect id="pipe-box-2" x="448" y="173" width="64" height="16" rx="2" fill="#F59E0B" stroke="#F59E0B" stroke-width="1" class="sch-pipe-s2" />
+            <text x="480" y="184" text-anchor="middle" class="sch-mono" font-size="8" font-weight="700" fill="#F8FAFC">DECODE</text>
+            <path d="M 515 181 H 519 M 517 179 L 519 181 L 517 183" fill="none" stroke="#94A3B8" stroke-width="1" />
+            <rect id="pipe-box-3" x="522" y="173" width="64" height="16" rx="2" fill="#0F766E" stroke="#2DD4BF" stroke-width="1" class="sch-pipe-s3" />
+            <text x="554" y="184" text-anchor="middle" class="sch-mono" font-size="8" font-weight="700" fill="#F8FAFC">EXECUTE</text>
+          </g>
+
+          <g class="cursor-pointer" data-tip-badge="CORE · ARITHMETIC" data-tip-accent="#2DD4BF"
+             data-tip-title="ALU & DSP/SIMD Unit"
+             data-tip-body="Khối tính toán 32-bit thực hiện phép cộng/trừ/dịch bit/nhân MAC trong 1 chu kỳ, tối ưu cho lọc số FIR/FFT và điều khiển động cơ.">
+            <rect x="368" y="202" width="108" height="24" rx="3" fill="#2DD4BF" fill-opacity="0.10" stroke="#2DD4BF" stroke-width="1" />
+            <text x="422" y="217" text-anchor="middle" class="sch-mono" font-size="8.5" font-weight="700" fill="#2DD4BF">ALU · DSP/SIMD</text>
+          </g>
+          <g class="cursor-pointer" data-tip-badge="CORE · FLOATING POINT" data-tip-accent="#F59E0B"
+             data-tip-title="FPU · FPv4-SP (Cortex-M4F)"
+             data-tip-body="Bộ đồng xử lý số thực dấu phẩy động 32-bit. Lưu ý: phải bật CP10/CP11 trong SCB->CPACR trước khi chạy lệnh float, nếu không sẽ dính lỗi UFSR.NOCP!">
+            <rect x="484" y="202" width="108" height="24" rx="3" fill="#F59E0B" fill-opacity="0.10" stroke="#F59E0B" stroke-width="1" />
+            <text x="538" y="217" text-anchor="middle" class="sch-mono" font-size="8.5" font-weight="700" fill="#F59E0B">FPU · FPv4-SP</text>
+          </g>
+
+          <g class="cursor-pointer" data-tip-badge="CORE · REGISTER BANK" data-tip-accent="#38BDF8"
+             data-tip-title="Core Register Bank (R0–R15 + xPSR)"
+             data-tip-body="13 thanh ghi đa dụng R0–R12, con trỏ ngăn xếp SP (MSP/PSP), Link Register (LR lưu địa chỉ trả về), Program Counter (PC) và thanh ghi cờ trạng thái xPSR."
+             data-tip-learn="stack_frame">
+            <rect x="368" y="234" width="224" height="24" rx="3" fill="#0F172A" stroke="#334155" stroke-width="1" />
+            <text x="480" y="249" text-anchor="middle" class="sch-mono" font-size="8" font-weight="700">
+              <tspan fill="#F8FAFC">R0–R12</tspan><tspan fill="#334155"> · </tspan>
+              <tspan fill="#2DD4BF">MSP/PSP</tspan><tspan fill="#334155"> · </tspan>
+              <tspan fill="#F59E0B">LR</tspan><tspan fill="#334155"> · </tspan>
+              <tspan fill="#38BDF8">PC</tspan><tspan fill="#334155"> · </tspan>
+              <tspan fill="#94A3B8">xPSR</tspan>
+            </text>
+          </g>
+
+          <g class="cursor-pointer" data-tip-badge="CORE · MEMORY PROTECTION" data-tip-accent="#FB7185"
+             data-tip-title="MPU (Memory Protection Unit · 8 Regions)"
+             data-tip-body="Bảo vệ vùng nhớ bằng phần cứng (chống thực thi XN trên RAM, đặt vùng cấm dưới đáy Stack để bắt Stack Overflow bằng MemManage Fault).">
+            <rect x="368" y="266" width="60" height="38" rx="3" fill="#0F172A" stroke="#FB7185" stroke-width="1" stroke-opacity="0.65" />
+            <text x="398" y="281" text-anchor="middle" class="sch-blk-title" fill="#F8FAFC">MPU</text>
+            <text x="398" y="294" text-anchor="middle" class="sch-mono" font-size="7" fill="#FB7185">8 REGIONS</text>
+          </g>
+
+          <g class="cursor-pointer" data-tip-badge="CORE · INTERCONNECT" data-tip-accent="#38BDF8"
+             data-tip-title="AHB-Lite Bus Matrix"
+             data-tip-body="Ma trận chuyển mạch cho phép CPU, DMA và ngoại vi truy cập Flash (I-Code/D-Code) và SRAM (System Bus) đồng thời.">
+            <rect x="436" y="266" width="156" height="38" rx="3" fill="#0F172A" stroke="#38BDF8" stroke-width="1" stroke-opacity="0.7" />
+            <text x="514" y="278" text-anchor="middle" class="sch-blk-title" font-size="8" fill="#F8FAFC">AHB-LITE BUS MATRIX</text>
+            <rect x="442" y="284" width="44" height="14" rx="2" fill="#090D16" stroke="#38BDF8" stroke-width="0.9" /><text x="464" y="294" text-anchor="middle" class="sch-mono" font-size="7" fill="#38BDF8">I-CODE</text>
+            <rect x="492" y="284" width="44" height="14" rx="2" fill="#090D16" stroke="#38BDF8" stroke-width="0.9" /><text x="514" y="294" text-anchor="middle" class="sch-mono" font-size="7" fill="#38BDF8">D-CODE</text>
+            <rect x="542" y="284" width="44" height="14" rx="2" fill="#090D16" stroke="#2DD4BF" stroke-width="0.9" /><text x="564" y="294" text-anchor="middle" class="sch-mono" font-size="7" fill="#2DD4BF">SYSTEM</text>
+          </g>
         </g>
 
-        <!-- Bottom Legend Bar -->
-        <g font-family="JetBrains Mono, monospace" font-size="15">
-          <rect x="380" y="814" width="840" height="44" rx="10" fill="#0b0f18" fill-opacity="0.88" stroke="#1e293b" />
-          <circle cx="420" cy="836" r="6" fill="#38bdf8" /><text x="434" y="841" fill="#e2e8f0">.text ${formatHumanBytes(bd.text)}</text>
-          <circle cx="595" cy="836" r="6" fill="#67e8f9" /><text x="609" y="841" fill="#e2e8f0">.rodata ${formatHumanBytes(bd.rodata)}</text>
-          <circle cx="795" cy="836" r="6" fill="#f59e0b" /><text x="809" y="841" fill="#fbbf24">.data ${formatExactBytes(bd.data)}</text>
-          <circle cx="990" cy="836" r="6" fill="#2dd4bf" /><text x="1004" y="841" fill="#e2e8f0">.bss ${formatHumanBytes(bd.bss)}</text>
+        <!-- RIGHT: SRAM DIE (Clickable Treemap Filter + Interactive Stack Overflow Drag) -->
+        <g id="die-sram" data-die-filter="SRAM" class="cursor-pointer">
+          <rect x="728" y="24" width="216" height="344" rx="8" fill="#0F172A" stroke="${sramBorder}" stroke-width="${sramActive ? 2.5 : 1.5}" />
+          <rect x="740" y="38" width="8" height="8" rx="2" fill="#2DD4BF" />
+          <text x="756" y="46" class="sch-title" fill="#F8FAFC">SRAM DIE</text>
+          <rect x="888" y="35" width="44" height="15" rx="3" fill="#090D16" stroke="#334155" stroke-width="1" />
+          <text x="910" y="45" text-anchor="middle" class="sch-sub" fill="#2DD4BF">${s.sram_percent.toFixed(1)}%</text>
+          <text x="740" y="62" class="sch-mono" font-size="10.5" fill="#2DD4BF">${escapeHtml(sramBase)}</text>
+          <text x="932" y="62" text-anchor="end" class="sch-rail" fill="#94A3B8">${formatHumanBytes(s.sram_used_bytes)} / ${formatHumanBytes(s.sram_limit_bytes)}</text>
+          <line x1="728" y1="72" x2="944" y2="72" stroke="#334155" stroke-width="1.5" />
+
+          <rect x="792" y="80" width="144" height="256" rx="4" fill="#090D16" stroke="#334155" stroke-width="1.5" />
+
+          <g id="bar-stack-down" data-hl-group="stack"
+             data-tip-badge="SRAM · INTERACTIVE STACK" data-tip-accent="#2DD4BF"
+             data-tip-title="MSP Stack (Mọc đi xuống từ đỉnh RAM)"
+             data-tip-body="Stack chứa biến cục bộ và frame ngắt, mọc ngược từ địa chỉ cao (_estack) xuống thấp. Nếu tràn xuống chạm .bss sẽ ghi đè dữ liệu toàn cục và gây HardFault!"
+             data-tip-learn="stack_frame" data-tip-hint="Kéo thanh ↕ mép dưới để mô phỏng Stack Overflow!">
+            <rect id="sim-stack-rect" x="800" y="88" width="128" height="${stackH}" rx="2" fill="#2DD4BF" fill-opacity="0.22" stroke="#2DD4BF" stroke-width="1.5" />
+            <rect id="sim-stack-edge" x="924" y="88" width="4" height="${stackH}" rx="1" fill="#2DD4BF" />
+            <line x1="800" y1="88" x2="928" y2="88" stroke="#2DD4BF" stroke-width="2.5" />
+            <text x="862" y="102" text-anchor="middle" class="sch-sec" font-size="9.5" fill="#F8FAFC">STACK (MSP)</text>
+            <text id="sim-stack-label" x="862" y="114" text-anchor="middle" class="sch-sub" fill="#2DD4BF">GROWS DOWN</text>
+            <!-- Draggable Stack Resize Handle (cleanly below text) -->
+            <g id="drag-stack-handle" data-drag-handle="stack" class="cursor-ns-resize">
+              <rect id="sim-stack-grip" x="800" y="${yStackBottom - 11}" width="128" height="11" rx="2" fill="#0F766E" fill-opacity="0.7" stroke="#2DD4BF" stroke-width="1" />
+              <text id="sim-stack-grip-txt" x="864" y="${yStackBottom - 3}" text-anchor="middle" class="sch-mono" font-size="7" font-weight="700" fill="#F8FAFC">↕ DRAG STACK</text>
+            </g>
+          </g>
+
+          <g id="bar-sram-free"
+             data-tip-badge="SRAM · FREE / HEAP" data-tip-accent="#94A3B8"
+             data-tip-title="Khoảng trống giữa Heap (.bss) và Stack"
+             data-tip-body="Vùng đệm an toàn (Headroom) trong SRAM. Heap mọc đi lên từ _ebss, Stack mọc đi xuống từ _estack — tuyệt đối không được để 2 vùng này giao nhau.">
+            <rect id="sim-sram-free-rect" x="800" y="${yStackBottom}" width="128" height="${Math.max(0, hSramFree)}" rx="2" fill="url(#elf-hatch-unused)" stroke="#334155" stroke-width="1" stroke-dasharray="3 3" />
+            <text id="sim-sram-free-txt" x="864" y="${yStackBottom + Math.max(12, hSramFree / 2) + 3}" text-anchor="middle" class="sch-sub" fill="#94A3B8" opacity="${hSramFree >= 24 ? 1 : 0}">FREE / HEAP</text>
+          </g>
+
+          <g id="sram-overlap-alert" opacity="${isSramOverlap ? 1 : 0}" class="${isSramOverlap ? 'sch-fault-pulse' : ''}">
+            <rect x="800" y="180" width="128" height="34" rx="3" fill="#2A0F1A" stroke="#FB7185" stroke-width="1.8" />
+            <text id="sram-overlap-txt" x="864" y="200" text-anchor="middle" class="sch-sec" fill="#FB7185" font-size="9">RAM PRESSURE &gt;90%</text>
+          </g>
+
+          <g id="bar-bss" data-hl-group="bss" data-drill-section=".bss"
+             data-tip-badge="SRAM · SHT_NOBITS" data-tip-accent="#2DD4BF"
+             data-tip-title=".bss (Biến toàn cục chưa khởi tạo / = 0)"
+             data-tip-body="Chiếm 0 byte trong Flash nhưng chiếm SRAM. Startup code tự ghi 0x00000000 toàn bộ vùng này trước khi gọi main()."
+             data-tip-metrics="Size=${formatHumanBytes(bd.bss)} (${formatExactBytes(bd.bss)})"
+             data-tip-learn="bss_nobits" data-tip-hint="Click để lọc Symbols của .bss">
+            <rect id="sim-sram-bss-bar" x="800" y="${yBssSram}" width="128" height="${hBssSram}" rx="2" fill="#2DD4BF" fill-opacity="0.16" stroke="#2DD4BF" stroke-width="1.5" class="sim-die-rect" />
+            <rect id="sim-sram-bss-edge" x="924" y="${yBssSram}" width="4" height="${hBssSram}" rx="1" fill="#2DD4BF" fill-opacity="0.75" />
+            ${hBssSram >= 18 ? `<text x="862" y="${yBssSram + hBssSram / 2 + 3}" text-anchor="middle" class="sch-sec" font-size="10" fill="#F8FAFC">.bss ${formatHumanBytes(bd.bss)}</text>` : ''}
+          </g>
+
+          <g id="bar-data-sram" data-hl-group="data" data-drill-section=".data"
+             data-tip-badge="SRAM · VMA RUNTIME" data-tip-accent="#F59E0B"
+             data-tip-title=".data (Biến toàn cục có khởi tạo trong RAM)"
+             data-tip-body="Được Reset_Handler sao chép từ Flash LMA sang địa chỉ SRAM VMA này lúc khởi động để CPU có thể thay đổi giá trị trong khi chạy."
+             data-tip-metrics="Size=${formatExactBytes(bd.data)} | VMA=${escapeHtml(vmaStr)}"
+             data-tip-learn="lma_vma" data-tip-hint="Click để lọc Symbols của .data">
+            <rect id="sim-sram-data-bar" x="800" y="${yDataSram}" width="128" height="${hDataSram}" rx="2" fill="#F59E0B" fill-opacity="0.22" stroke="#F59E0B" stroke-width="1.5" class="sim-die-rect" />
+            <rect id="sim-sram-data-edge" x="924" y="${yDataSram}" width="4" height="${hDataSram}" rx="1" fill="#F59E0B" />
+            ${hDataSram >= 16 ? `<text x="862" y="${yDataSram + hDataSram / 2 + 3}" text-anchor="middle" class="sch-sec" font-size="9.5" fill="#F8FAFC">.data ${formatHumanBytes(bd.data)}</text>` : ''}
+          </g>
+
+          <g id="sram-symbol-rail">
+            <line x1="787" y1="88" x2="792" y2="88" stroke="#2DD4BF" stroke-width="1.5" /><text x="784" y="91" text-anchor="end" class="sch-rail" fill="#2DD4BF" font-weight="700">_estack</text>
+            <line id="sim-sp-tick" x1="787" y1="${yStackBottom}" x2="792" y2="${yStackBottom}" stroke="#2DD4BF" stroke-width="1.5" /><text id="sim-sp-rail-txt" x="784" y="${yStackBottom + 3}" text-anchor="end" class="sch-rail" fill="#94A3B8">SP</text>
+            <line x1="787" y1="${railEbssY}" x2="792" y2="${railEbssY}" stroke="#2DD4BF" stroke-width="1.5" /><text x="784" y="${railEbssY + 3}" text-anchor="end" class="sch-rail" fill="#2DD4BF">_ebss</text>
+            <line x1="787" y1="${railEdataY}" x2="792" y2="${railEdataY}" stroke="#F59E0B" stroke-width="1.5" /><text x="784" y="${railEdataY + 3}" text-anchor="end" class="sch-rail" fill="#F59E0B">_edata</text>
+            <line x1="787" y1="328" x2="792" y2="328" stroke="#334155" stroke-width="1.5" /><text x="784" y="331" text-anchor="end" class="sch-rail" fill="#94A3B8">_sdata</text>
+          </g>
+
+          <line x1="728" y1="344" x2="944" y2="344" stroke="#334155" stroke-width="1" />
+          <text x="740" y="360" class="sch-rail" fill="#94A3B8">VMA ${escapeHtml(vmaStr)}</text>
+          <text x="932" y="360" text-anchor="end" class="sch-rail" fill="#2DD4BF">RW / RAM</text>
+        </g>
+
+        <!-- Bottom Signal Legend -->
+        <g id="signal-legend">
+          <rect x="210" y="376" width="540" height="28" rx="6" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+          <rect x="226" y="386" width="8" height="8" rx="2" fill="#38BDF8" /><text x="240" y="393" class="sch-rail" fill="#F8FAFC">.text ${formatHumanBytes(bd.text)}</text>
+          <rect x="348" y="386" width="8" height="8" rx="2" fill="#38BDF8" fill-opacity="0.55" /><text x="362" y="393" class="sch-rail" fill="#CBD5E1">.rodata ${formatHumanBytes(bd.rodata)}</text>
+          <rect x="486" y="386" width="8" height="8" rx="2" fill="#F59E0B" /><text x="500" y="393" class="sch-rail" fill="#FBBF24">.data ${formatExactBytes(bd.data)}</text>
+          <rect x="622" y="386" width="8" height="8" rx="2" fill="#2DD4BF" /><text x="636" y="393" class="sch-rail" fill="#2DD4BF">.bss ${formatHumanBytes(bd.bss)}</text>
         </g>
       </svg>
     </div>
   `;
 
+  // Enhance with Fullscreen Lightbox (⛶ Phóng to), Zoom/Pan, Hover Popups & Cross-Highlight
+  const enhanced = enhanceSchematicStage(stage, {
+    title: `ARM Cortex-M Microarchitecture · ${data.filename}`,
+  });
+
+  // Click section block to drill down into Symbols table
+  stage.querySelectorAll('[data-drill-section]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (e.altKey) return;
+      e.stopPropagation();
+      const secName = el.dataset.drillSection;
+      const symTabBtn = document.getElementById('table-tab-symbols');
+      const symInput = document.getElementById('symbol-search-input');
+      if (symTabBtn) symTabBtn.click();
+      if (symInput) {
+        symInput.value = secName;
+        renderSymbolsTable();
+      }
+      document.getElementById('symbols-table-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  });
+
+  // Click Flash/SRAM die background to filter Treemap
   stage.querySelectorAll('[data-die-filter]').forEach((el) => {
-    el.addEventListener('click', () => {
-      const target = el.dataset.dieFilter;
-      treemapRegionFilter = treemapRegionFilter === target ? 'ALL' : target;
+    el.addEventListener('click', (e) => {
+      if (e.altKey || e.target.closest?.('[data-drag-handle],[data-drill-section]')) return;
+      const targetRegion = el.dataset.dieFilter;
+      treemapRegionFilter = treemapRegionFilter === targetRegion ? 'ALL' : targetRegion;
       document.querySelectorAll('.treemap-filter-btn').forEach((b) => {
         b.classList.toggle('active', b.dataset.treemapRegion === treemapRegionFilter);
       });
@@ -705,6 +1133,124 @@ function renderSiliconStage(data) {
       renderTreemap(data.treemap);
     });
   });
+
+  // Interactive 3-Stage Pipeline Step-Through (Click pipeline box to step FETCH -> DECODE -> EXECUTE -> AUTO)
+  let pipeStep = 0; // 0=auto, 1=FETCH, 2=DECODE, 3=EXECUTE
+  const pipeGroup = stage.querySelector('#core-pipeline');
+  pipeGroup?.addEventListener('click', (e) => {
+    if (e.altKey) return;
+    e.stopPropagation();
+    pipeStep = (pipeStep + 1) % 4;
+    const lbl = stage.querySelector('#pipe-header-label');
+    const boxes = [stage.querySelector('#pipe-box-1'), stage.querySelector('#pipe-box-2'), stage.querySelector('#pipe-box-3')];
+    const labels = ['3-STAGE PIPELINE (AUTO)', 'STEP 1/3 · FETCH FROM FLASH', 'STEP 2/3 · DECODE THUMB', 'STEP 3/3 · EXECUTE IN ALU'];
+    if (lbl) lbl.textContent = labels[pipeStep];
+    boxes.forEach((b, i) => {
+      if (!b) return;
+      if (pipeStep === 0) {
+        b.setAttribute('class', `sch-pipe-s${i + 1}`);
+        b.removeAttribute('fill-opacity');
+      } else {
+        b.setAttribute('class', '');
+        b.setAttribute('fill-opacity', pipeStep === i + 1 ? '0.45' : '0.06');
+      }
+    });
+  });
+
+  // Interactive 60fps Drag-to-Simulate Stack Overflow on MSP Stack Handle
+  const svg = enhanced?.svg;
+  const dragHandle = stage.querySelector('#drag-stack-handle');
+  if (svg && dragHandle) {
+    let draggingStack = false;
+    const updateSimulatedStack = (nextStackH) => {
+      const clampedH = Math.max(26, Math.min(chamberH - 4, nextStackH));
+      const newBottom = chamberTop + clampedH;
+      const simBytes = Math.round((clampedH / chamberH) * s.sram_limit_bytes);
+      const collided = newBottom >= yBssSram;
+      const overflowBytes = collided ? Math.round(((newBottom - yBssSram) / chamberH) * s.sram_limit_bytes) : 0;
+      const headroomBytes = Math.max(0, s.sram_limit_bytes - s.sram_used_bytes - simBytes);
+
+      const stackRect = stage.querySelector('#sim-stack-rect');
+      const stackEdge = stage.querySelector('#sim-stack-edge');
+      const grip = stage.querySelector('#sim-stack-grip');
+      const gripTxt = stage.querySelector('#sim-stack-grip-txt');
+      const stackLbl = stage.querySelector('#sim-stack-label');
+      const freeRect = stage.querySelector('#sim-sram-free-rect');
+      const freeTxt = stage.querySelector('#sim-sram-free-txt');
+      const spTick = stage.querySelector('#sim-sp-tick');
+      const spTxt = stage.querySelector('#sim-sp-rail-txt');
+      const alertBox = stage.querySelector('#sram-overlap-alert');
+      const alertTxt = stage.querySelector('#sram-overlap-txt');
+      const fltRing = stage.querySelector('#core-fault-ring');
+      const fltLed = stage.querySelector('#core-fault-led');
+      const statusEl = document.getElementById('elf-boot-status');
+
+      const stkColor = collided ? '#FB7185' : '#2DD4BF';
+      stackRect?.setAttribute('height', String(clampedH));
+      stackRect?.setAttribute('stroke', stkColor);
+      stackRect?.setAttribute('fill', stkColor);
+      stackEdge?.setAttribute('height', String(clampedH));
+      stackEdge?.setAttribute('fill', stkColor);
+      grip?.setAttribute('y', String(newBottom - 6));
+      grip?.setAttribute('stroke', stkColor);
+      grip?.setAttribute('fill', stkColor);
+      gripTxt?.setAttribute('y', String(newBottom + 2.5));
+      if (stackLbl) {
+        stackLbl.textContent = `${formatHumanBytes(simBytes)} SIM`;
+        stackLbl.setAttribute('fill', stkColor);
+      }
+
+      const newFreeH = Math.max(0, yBssSram - newBottom);
+      freeRect?.setAttribute('y', String(newBottom));
+      freeRect?.setAttribute('height', String(newFreeH));
+      freeTxt?.setAttribute('y', String(newBottom + newFreeH / 2 + 3));
+      freeTxt?.setAttribute('opacity', newFreeH >= 22 ? '1' : '0');
+
+      spTick?.setAttribute('y1', String(newBottom));
+      spTick?.setAttribute('y2', String(newBottom));
+      spTxt?.setAttribute('y', String(newBottom + 3));
+      if (spTxt) spTxt.textContent = collided ? 'SP!' : 'SP';
+
+      if (alertBox && alertTxt) {
+        alertBox.setAttribute('opacity', collided || isSramOverlap ? '1' : '0');
+        alertBox.setAttribute('class', collided || isSramOverlap ? 'sch-fault-pulse' : '');
+        alertTxt.textContent = collided ? `STACK OVERFLOW (-${formatHumanBytes(overflowBytes)})` : 'RAM PRESSURE >90%';
+      }
+      if (fltRing) {
+        fltRing.setAttribute('opacity', collided || isCritical ? '1' : '0');
+        fltRing.setAttribute('class', collided || isCritical ? 'sch-fault-pulse' : '');
+      }
+      if (fltLed) {
+        fltLed.setAttribute('opacity', collided || isCritical ? '1' : '0.28');
+      }
+      if (statusEl) {
+        statusEl.textContent = collided
+          ? `⚠ STACK OVERFLOW! Simulated Stack (${formatHumanBytes(simBytes)}) collided with .bss by ${formatHumanBytes(overflowBytes)}! (Double-click handle to reset)`
+          : `Stack What-If Sim: ${formatHumanBytes(simBytes)} used · ${formatHumanBytes(headroomBytes)} SRAM headroom remaining (Double-click handle to reset)`;
+      }
+    };
+
+    dragHandle.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      draggingStack = true;
+      dragHandle.setPointerCapture?.(e.pointerId);
+    });
+    dragHandle.addEventListener('pointermove', (e) => {
+      if (!draggingStack) return;
+      const pt = clientToSvgPoint(svg, e.clientX, e.clientY);
+      updateSimulatedStack(pt.y - chamberTop);
+    });
+    const endDrag = () => {
+      draggingStack = false;
+    };
+    dragHandle.addEventListener('pointerup', endDrag);
+    dragHandle.addEventListener('pointercancel', endDrag);
+    dragHandle.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      updateSimulatedStack(stackH);
+    });
+  }
 }
 
 function replayBootCopySimulation() {
@@ -1085,15 +1631,80 @@ async function loadBuildHistory() {
 /* Linker Script (.ld) Visual Memory Mapper (Phase 3B)                        */
 /* ========================================================================== */
 let activeLinkerFilename = 'custom.ld';
+let activeLinkerData = null;
 
-function renderLinkerVisualLane(title, regions, colorScheme, extraSramInfo) {
+function formatLdLength(bytes) {
+  if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)}M`;
+  if (bytes >= 1024 && bytes % 1024 === 0) return `${bytes / 1024}K`;
+  return `0x${bytes.toString(16).toUpperCase()}`;
+}
+
+function updateRegionInLinkerText(text, regionName, newOriginInt, newLengthBytes) {
+  const escaped = regionName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(
+    `(^\\s*${escaped}\\s*(?:\\([^)]*\\))?\\s*:\\s*ORIGIN\\s*=\\s*)([^,\\s]+)(\\s*,\\s*LENGTH\\s*=\\s*)([^\\s\\n/]+)`,
+    'm'
+  );
+  const originHex = `0x${(newOriginInt >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+  const lenToken = formatLdLength(newLengthBytes);
+  return text.replace(re, `$1${originHex}$3${lenToken}`);
+}
+
+async function analyzeLinkerLiveText(content) {
+  clearError();
+  try {
+    const res = await fetch('/api/v1/linker/analyze-text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: activeLinkerFilename, content }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Failed to analyze linker script text');
+    renderLinkerResponse(data);
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+function autoFixLinkerOverlaps() {
+  const editor = document.getElementById('linker-editor');
+  if (!editor || !activeLinkerData) return;
+  let text = editor.value;
+  for (const kind of ['FLASH', 'SRAM']) {
+    const regs = activeLinkerData.regions
+      .filter((r) => r.kind === kind)
+      .sort((a, b) => a.origin_int - b.origin_int);
+    if (regs.length < 2) continue;
+    const totalEnd = Math.max(...regs.map((r) => r.end_int));
+    let cursor = regs[0].origin_int;
+    for (let i = 0; i < regs.length; i += 1) {
+      const r = regs[i];
+      let nextOrig = Math.max(r.origin_int, cursor);
+      let nextLen = r.length_bytes;
+      const nextReg = regs[i + 1];
+      if (nextReg && nextOrig + nextLen > nextReg.origin_int && nextReg.origin_int > nextOrig) {
+        // Keep subsequent fixed region (like NVM_CONFIG at end of Flash) intact by shrinking current region
+        nextLen = nextReg.origin_int - nextOrig;
+      } else if (nextOrig + nextLen > totalEnd && totalEnd > nextOrig) {
+        nextLen = totalEnd - nextOrig;
+      }
+      if (nextOrig !== r.origin_int || nextLen !== r.length_bytes) {
+        text = updateRegionInLinkerText(text, r.name, nextOrig, Math.max(1024, nextLen));
+      }
+      cursor = nextOrig + Math.max(1024, nextLen);
+    }
+  }
+  editor.value = text;
+  analyzeLinkerLiveText(text);
+}
+
+function renderLinkerVisualLane(title, regions, colorScheme, extraSramInfo, sectionPlacements = []) {
   if (!regions.length) return '';
   const sorted = [...regions].sort((a, b) => a.origin_int - b.origin_int);
   const minAddr = sorted[0].origin_int;
   const maxAddr = Math.max(...sorted.map((r) => r.end_int));
   const span = Math.max(1, maxAddr - minAddr);
 
-  // Detect pairwise overlaps within this lane for visual red-stripe callout
   const overlaps = [];
   for (let i = 0; i < sorted.length; i++) {
     for (let j = i + 1; j < sorted.length; j++) {
@@ -1113,35 +1724,54 @@ function renderLinkerVisualLane(title, regions, colorScheme, extraSramInfo) {
 
   const blocksHtml = sorted.map((r, idx) => {
     const leftPct = ((r.origin_int - minAddr) / span) * 100;
-    const widthPct = Math.max(3, (r.length_bytes / span) * 100);
+    const widthPct = Math.max(4, (r.length_bytes / span) * 100);
     const cls = palette[idx % palette.length];
+    const mappedSecs = sectionPlacements
+      .filter((s) => s.vma_region === r.name || s.lma_region === r.name)
+      .map((s) => s.section)
+      .join(', ') || 'Chưa gán section';
     return `
       <div
-        class="absolute top-1 bottom-1 rounded border ${cls} px-2 flex flex-col justify-center overflow-hidden"
+        class="ld-block-draggable absolute top-1 bottom-1 rounded border ${cls} px-2.5 flex flex-col justify-center overflow-hidden"
+        data-ld-region="${escapeHtml(r.name)}"
+        data-ld-origin="${r.origin_int}"
+        data-ld-length="${r.length_bytes}"
+        data-tip-badge="MEMORY · ${escapeHtml(r.kind)} (${escapeHtml(r.attributes || '-')})"
+        data-tip-accent="${colorScheme === 'FLASH' ? '#38BDF8' : '#2DD4BF'}"
+        data-tip-title="${escapeHtml(r.name)} · ${formatHumanBytes(r.length_bytes)}"
+        data-tip-body="Kéo phần giữa để dời địa chỉ ORIGIN, hoặc kéo 2 mép trái/phải để co giãn LENGTH trực tiếp (tự động đồng bộ vào Linker Script Editor)."
+        data-tip-metrics="ORIGIN=${escapeHtml(r.origin)} | END=${escapeHtml(r.end_address)} | Sections=${escapeHtml(mappedSecs)}"
+        data-tip-hint="Kéo khối để dịch 4KB (giữ Shift = 1KB)"
         style="left:${leftPct.toFixed(2)}%; width:${Math.min(100 - leftPct, widthPct).toFixed(2)}%;"
-        title="${escapeHtml(r.name)}: ${escapeHtml(r.origin)} .. ${escapeHtml(r.end_address)} (${formatHumanBytes(r.length_bytes)})"
       >
-        <div class="text-[11px] font-mono font-bold text-white truncate">${escapeHtml(r.name)}</div>
-        <div class="text-[10px] font-mono text-slate-100/85 truncate">${formatHumanBytes(r.length_bytes)} · ${escapeHtml(r.origin)}</div>
+        <div class="ld-resize-handle left-0" data-ld-resize="left" title="Kéo mép trái đổi ORIGIN & LENGTH"></div>
+        <div class="text-[11px] font-mono font-bold text-white truncate pointer-events-none">${escapeHtml(r.name)}</div>
+        <div class="ld-block-sub text-[10px] font-mono text-slate-100/85 truncate pointer-events-none">${formatHumanBytes(r.length_bytes)} · ${escapeHtml(r.origin)}</div>
+        <div class="ld-resize-handle right-0" data-ld-resize="right" title="Kéo mép phải đổi LENGTH"></div>
       </div>
     `;
   }).join('');
 
   const overlapHtml = overlaps.map((ov) => {
     const leftPct = ((ov.start - minAddr) / span) * 100;
-    const widthPct = Math.max(2, ((ov.end - ov.start) / span) * 100);
+    const widthPct = Math.max(3, ((ov.end - ov.start) / span) * 100);
+    const ovStartHex = `0x${(ov.start >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+    const ovEndHex = `0x${(ov.end >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
     return `
       <div
-        class="absolute top-0 bottom-0 rounded border-2 border-rose-400 bg-rose-600/85 flex items-center justify-center z-10 px-1"
+        class="absolute top-0 bottom-0 rounded border-2 border-rose-400 bg-rose-600/85 flex items-center justify-center z-20 px-1 pointer-events-auto"
+        data-tip-badge="CRITICAL · REGION_OVERLAP"
+        data-tip-accent="#FB7185"
+        data-tip-title="Chồng lấn vùng nhớ: ${escapeHtml(ov.names)}"
+        data-tip-body="Hai phân vùng đang dùng chung cùng một dải địa chỉ vật lý — nạp firmware sẽ ghi đè lẫn nhau! Kéo khối lệch ra hoặc bấm Auto-Fix Overlaps."
+        data-tip-metrics="Dải trùng=${ovStartHex}..${ovEndHex} | Trùng=${formatHumanBytes(ov.bytes)}"
         style="left:${leftPct.toFixed(2)}%; width:${Math.min(100 - leftPct, widthPct).toFixed(2)}%; background-image: repeating-linear-gradient(45deg, rgba(244,63,94,0.75) 0 6px, rgba(136,19,55,0.85) 6px 12px);"
-        title="OVERLAP: ${escapeHtml(ov.names)} (${formatHumanBytes(ov.bytes)})"
       >
         <span class="text-[10px] font-mono font-bold text-white bg-rose-950/90 px-1.5 py-0.5 rounded truncate">OVERLAP ${formatHumanBytes(ov.bytes)}</span>
       </div>
     `;
   }).join('');
 
-  // Optional Heap + Stack budget sub-strip for SRAM lane
   let heapStackHtml = '';
   if (extraSramInfo && (extraSramInfo.heap || extraSramInfo.stack)) {
     const totalRam = sorted.reduce((acc, r) => acc + r.length_bytes, 0) || 1;
@@ -1166,7 +1796,7 @@ function renderLinkerVisualLane(title, regions, colorScheme, extraSramInfo) {
         <span class="font-semibold ${colorScheme === 'FLASH' ? 'text-sky-300' : 'text-teal-300'}">${escapeHtml(title)}</span>
         <span class="text-slate-400">0x${minAddr.toString(16).toUpperCase().padStart(8, '0')} → 0x${maxAddr.toString(16).toUpperCase().padStart(8, '0')} (${formatHumanBytes(span)} span)</span>
       </div>
-      <div class="relative h-14 rounded-md bg-slate-900/90 border border-slate-800 overflow-hidden">
+      <div class="ld-lane-track relative h-16 rounded-md bg-slate-900/90 border border-slate-800 overflow-hidden" data-lane-min="${minAddr}" data-lane-span="${span}">
         ${blocksHtml}
         ${overlapHtml}
       </div>
@@ -1175,7 +1805,82 @@ function renderLinkerVisualLane(title, regions, colorScheme, extraSramInfo) {
   `;
 }
 
+function wireLinkerDragInteractions(visualEl) {
+  visualEl.querySelectorAll('.ld-block-draggable').forEach((block) => {
+    const track = block.closest('.ld-lane-track');
+    if (!track) return;
+    const laneMin = Number(track.dataset.laneMin || 0);
+    const laneSpan = Math.max(1, Number(track.dataset.laneSpan || 1));
+    const regionName = block.dataset.ldRegion;
+    const origStart = Number(block.dataset.ldOrigin || 0);
+    const origLen = Number(block.dataset.ldLength || 4096);
+    const subEl = block.querySelector('.ld-block-sub');
+
+    let dragMode = null; // 'move' | 'left' | 'right'
+    let startX = 0;
+    let curOrigin = origStart;
+    let curLen = origLen;
+
+    block.addEventListener('pointerdown', (e) => {
+      if (e.altKey) return;
+      const resizeHandle = e.target.closest?.('[data-ld-resize]');
+      dragMode = resizeHandle ? resizeHandle.dataset.ldResize : 'move';
+      startX = e.clientX;
+      curOrigin = origStart;
+      curLen = origLen;
+      block.setPointerCapture?.(e.pointerId);
+      block.classList.add('ring-2', 'ring-amber-400', 'z-30');
+      e.preventDefault();
+    });
+
+    block.addEventListener('pointermove', (e) => {
+      if (!dragMode) return;
+      const rect = track.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const stepBytes = e.shiftKey ? 1024 : 4096;
+      const dxBytesRaw = ((e.clientX - startX) / rect.width) * laneSpan;
+      const dxBytes = Math.round(dxBytesRaw / stepBytes) * stepBytes;
+
+      if (dragMode === 'move') {
+        curOrigin = Math.max(laneMin, origStart + dxBytes);
+        curLen = origLen;
+      } else if (dragMode === 'right') {
+        curOrigin = origStart;
+        curLen = Math.max(stepBytes, origLen + dxBytes);
+      } else if (dragMode === 'left') {
+        const clampedDx = Math.min(origLen - stepBytes, Math.max(laneMin - origStart, dxBytes));
+        curOrigin = origStart + clampedDx;
+        curLen = Math.max(stepBytes, origLen - clampedDx);
+      }
+
+      const leftPct = Math.max(0, ((curOrigin - laneMin) / laneSpan) * 100);
+      const widthPct = Math.max(3, (curLen / laneSpan) * 100);
+      block.style.left = `${leftPct.toFixed(2)}%`;
+      block.style.width = `${Math.min(100 - leftPct, widthPct).toFixed(2)}%`;
+      if (subEl) {
+        subEl.textContent = `${formatHumanBytes(curLen)} · 0x${(curOrigin >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+      }
+    });
+
+    const commitDrag = () => {
+      if (!dragMode) return;
+      dragMode = null;
+      block.classList.remove('ring-2', 'ring-amber-400', 'z-30');
+      if (curOrigin === origStart && curLen === origLen) return;
+      const editor = document.getElementById('linker-editor');
+      if (!editor) return;
+      const updated = updateRegionInLinkerText(editor.value, regionName, curOrigin, curLen);
+      editor.value = updated;
+      analyzeLinkerLiveText(updated);
+    };
+
+    block.addEventListener('pointerup', commitDrag);
+    block.addEventListener('pointercancel', commitDrag);
+  });
+}
+
 function renderLinkerResponse(data) {
+  activeLinkerData = data;
   activeLinkerFilename = data.filename || 'custom.ld';
   document.getElementById('linker-results')?.classList.remove('hidden');
   document.getElementById('ld-filename-label').textContent = activeLinkerFilename;
@@ -1196,7 +1901,9 @@ function renderLinkerResponse(data) {
     statusEl.className = 'text-sm font-bold text-emerald-300 mt-1';
   }
 
-  // Issues list
+  const hasOverlap = (data.issues || []).some((i) => i.code === 'REGION_OVERLAP');
+
+  // Issues list + 1-click Auto-Fix Overlaps button
   const issuesBox = document.getElementById('linker-issues-box');
   if (issuesBox) {
     if (!data.issues.length) {
@@ -1213,35 +1920,58 @@ function renderLinkerResponse(data) {
             ? 'bg-amber-950/40 border-amber-500/45 text-amber-200'
             : 'bg-sky-950/40 border-sky-500/35 text-sky-200';
         const tag = iss.severity.toUpperCase();
+        const fixBtn = iss.code === 'REGION_OVERLAP'
+          ? '<button type="button" data-autofix-ld class="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-mono text-[11px] font-bold shrink-0">✨ Auto-Fix Overlaps</button>'
+          : '';
         return `
-          <div class="rounded-md border px-3.5 py-2.5 text-xs ${cls}">
-            <div class="flex items-center gap-2 font-mono font-semibold">
-              <span>[${tag}]</span>
-              <span>${escapeHtml(iss.code)}</span>
-              ${iss.regions?.length ? `<span class="text-[11px] opacity-80">(${escapeHtml(iss.regions.join(', '))})</span>` : ''}
+          <div class="rounded-md border px-3.5 py-2.5 text-xs ${cls} flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="flex items-center gap-2 font-mono font-semibold">
+                <span>[${tag}]</span>
+                <span>${escapeHtml(iss.code)}</span>
+                ${iss.regions?.length ? `<span class="text-[11px] opacity-80">(${escapeHtml(iss.regions.join(', '))})</span>` : ''}
+              </div>
+              <p class="mt-1 opacity-95">${escapeHtml(iss.message)}</p>
             </div>
-            <p class="mt-1 opacity-95">${escapeHtml(iss.message)}</p>
+            ${fixBtn}
           </div>
         `;
       }).join('');
+      issuesBox.querySelectorAll('[data-autofix-ld]').forEach((b) => {
+        b.addEventListener('click', autoFixLinkerOverlaps);
+      });
     }
   }
 
-  // Visual Flash / SRAM / Other partition bars
+  // Visual Flash / SRAM / Other partition bars (wrapped in interactive frame with Fullscreen + Drag/Resize)
   const visualEl = document.getElementById('linker-visual-map');
   if (visualEl) {
     const flashRegs = data.regions.filter((r) => r.kind === 'FLASH');
     const sramRegs = data.regions.filter((r) => r.kind === 'SRAM');
     const otherRegs = data.regions.filter((r) => r.kind === 'OTHER');
-    visualEl.innerHTML = [
-      renderLinkerVisualLane('FLASH / Non-Volatile Address Space', flashRegs, 'FLASH', null),
-      renderLinkerVisualLane('SRAM / Volatile Address Space', sramRegs, 'SRAM', {
-        heap: data.min_heap_bytes,
-        stack: data.min_stack_bytes,
-        estack: data.estack,
-      }),
-      renderLinkerVisualLane('Other / Peripheral Regions', otherRegs, 'FLASH', null),
-    ].filter(Boolean).join('');
+    visualEl.innerHTML = `
+      <div class="svg-schematic-frame rounded-lg bg-[#090C12] border border-hairline/70 overflow-hidden">
+        <div class="p-3 space-y-4">
+          <div class="text-[11px] font-mono text-slate-400">
+            💡 <strong>Kéo khối</strong> để đổi ORIGIN (snap 4KB, giữ Shift = 1KB) · <strong>Kéo mép trái/phải</strong> để đổi LENGTH · Trỏ chuột xem chi tiết
+          </div>
+          ${[
+            renderLinkerVisualLane('FLASH / Non-Volatile Address Space', flashRegs, 'FLASH', null, data.section_placements),
+            renderLinkerVisualLane('SRAM / Volatile Address Space', sramRegs, 'SRAM', {
+              heap: data.min_heap_bytes,
+              stack: data.min_stack_bytes,
+              estack: data.estack,
+            }, data.section_placements),
+            renderLinkerVisualLane('Other / Peripheral Regions', otherRegs, 'FLASH', null, data.section_placements),
+          ].filter(Boolean).join('')}
+        </div>
+      </div>
+    `;
+    wireLinkerDragInteractions(visualEl);
+    enhanceSchematicStage(visualEl, {
+      title: `Linker Script Memory Partitions · ${activeLinkerFilename}`,
+      enableZoom: false,
+    });
   }
 
   // Editor text
@@ -1375,10 +2105,13 @@ export function initElfTab() {
     }
   });
 
-  // Disasm modal close
+  // Disasm modal close (button, backdrop, and ESC key)
   const closeDisasm = () => document.getElementById('disasm-modal')?.classList.add('hidden');
   document.getElementById('btn-close-disasm')?.addEventListener('click', closeDisasm);
   document.getElementById('disasm-backdrop')?.addEventListener('click', closeDisasm);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeDisasm();
+  });
 
   // Stack usage (.su) upload & sample button
   const suInput = document.getElementById('su-file-input');
@@ -1500,4 +2233,49 @@ export function initElfTab() {
   });
 
   document.getElementById('diff-search-input')?.addEventListener('input', renderDiffTable);
+
+  // Realtime Hardware Bridge WebSocket Telemetry Listener (Zero-Flicker In-Place SVG Update)
+  window.addEventListener('workbench:hw-live-tick', (e) => {
+    const pkt = e.detail;
+    if (!pkt || !appState.currentElfData) return;
+    const coreSub = document.getElementById('sim-core-sub');
+    if (coreSub) {
+      const pcText = pkt.running_symbol || pkt.pcsr || 'RUNNING';
+      coreSub.textContent = pkt.fault_detected
+        ? `⚡ FAULT CFSR=${pkt.cfsr}`
+        : `LIVE PC: ${String(pcText).slice(0, 26)}`;
+      coreSub.setAttribute('fill', pkt.fault_detected ? '#FB7185' : '#2DD4BF');
+    }
+
+    const fltRing = document.getElementById('core-fault-ring');
+    const fltLed = document.getElementById('core-fault-led');
+    if (pkt.fault_detected) {
+      fltRing?.setAttribute('opacity', '1');
+      fltRing?.setAttribute('class', 'sch-fault-pulse');
+      fltLed?.setAttribute('opacity', '1');
+    }
+
+    // Update live MSP Stack depth bar smoothly without rebuilding SVG
+    if (pkt.stack_used_bytes_est != null && pkt.stack_limit_bytes) {
+      const chamberTop = 88;
+      const chamberH = 240;
+      const s = appState.currentElfData.memory_summary;
+      const limit = s.sram_limit_bytes || pkt.stack_limit_bytes;
+      const nextH = Math.max(26, Math.min(chamberH - 40, (pkt.stack_used_bytes_est / limit) * chamberH * 4));
+      const newBottom = chamberTop + nextH;
+      document.getElementById('sim-stack-rect')?.setAttribute('height', nextH.toFixed(1));
+      document.getElementById('sim-stack-edge')?.setAttribute('height', nextH.toFixed(1));
+      document.getElementById('sim-stack-grip')?.setAttribute('y', (newBottom - 6).toFixed(1));
+      document.getElementById('sim-stack-grip-txt')?.setAttribute('y', (newBottom + 2.5).toFixed(1));
+      const lbl = document.getElementById('sim-stack-label');
+      if (lbl) lbl.textContent = `${formatHumanBytes(pkt.stack_used_bytes_est)} LIVE`;
+    }
+
+    const statusEl = document.getElementById('elf-boot-status');
+    if (statusEl) {
+      const tag = pkt.simulated ? 'LIVE MOCK' : 'LIVE STM32';
+      const irqTxt = pkt.vect_active > 0 ? `VECT#${pkt.vect_active}` : 'Thread main()';
+      statusEl.textContent = `[${tag}] PC=${pkt.running_symbol || pkt.pcsr || '—'} · ${irqTxt}${pkt.stack_used_bytes_est ? ` · Stack≈${formatHumanBytes(pkt.stack_used_bytes_est)}` : ''}`;
+    }
+  });
 }

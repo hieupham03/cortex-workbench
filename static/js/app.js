@@ -3,13 +3,14 @@
  * Synchronizes activeTarget, currentElfId, and currentSvdId across all 3 Workbench tabs.
  */
 
-import { initElfTab, hydrateElfFromDemo, onTargetChanged } from './tab_elf.js';
-import { initSvdTab, hydrateSvdFromDemo } from './tab_svd.js';
-import { initVectorTab, onVectorArtifactsChanged } from './tab_vector.js';
-import { initFaultTab } from './tab_fault.js';
-import { initCommandPalette } from './palette.js';
-import { initLearningMode, updateCliBars } from './learn.js';
-import { initHwBridge } from './hw_bridge.js';
+import { initElfTab, hydrateElfFromDemo, onTargetChanged } from './tab_elf.js?v=31';
+import { initSvdTab, hydrateSvdFromDemo } from './tab_svd.js?v=31';
+import { initVectorTab, onVectorArtifactsChanged } from './tab_vector.js?v=31';
+import { initFaultTab } from './tab_fault.js?v=31';
+import { initCommandPalette } from './palette.js?v=31';
+import { initLearningMode, updateCliBars } from './learn.js?v=31';
+import { initHwBridge, startLiveStream, syncLiveConfig } from './hw_bridge.js?v=31';
+import { hidePopoverNow } from './schematic_engine.js?v=31';
 
 export const appState = {
   targets: [],
@@ -103,6 +104,7 @@ export function syncArtifactBadges() {
 
   onVectorArtifactsChanged();
   updateCliBars(appState.currentElfData?.filename);
+  syncLiveConfig();
 }
 
 function updateTargetSpecBar(target) {
@@ -174,6 +176,7 @@ function initTabNavigation() {
   };
 
   function activateTab(tabKey, moveFocus = false) {
+    hidePopoverNow();
     appState.activeTab = tabKey;
     tabs.forEach((btn) => {
       const isActive = btn.dataset.tab === tabKey;
@@ -231,25 +234,46 @@ function triggerDownload(filename, content, mime) {
 }
 
 function initV2ModalsAndDemo() {
-  // 1-Click Demo Mode
-  const demoBtn = document.getElementById('btn-load-demo');
-  demoBtn?.addEventListener('click', async () => {
-    const prev = demoBtn.textContent;
-    demoBtn.disabled = true;
-    demoBtn.textContent = 'Loading Demo…';
+  // 1-Click Demo Mode + Real Compiled STM32F411RE Firmware Loader
+  async function loadVariantWorkspace(variant, btn) {
+    const prev = btn?.textContent;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Loading…';
+    }
     try {
       const tid = appState.activeTarget?.id || 'stm32f411re';
-      const res = await fetch(`/api/v1/demo/load?variant=v2&target_id=${encodeURIComponent(tid)}`, { method: 'POST' });
+      const res = await fetch(`/api/v1/demo/load?variant=${encodeURIComponent(variant)}&target_id=${encodeURIComponent(tid)}`, { method: 'POST' });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Demo load failed');
+      if (!res.ok) throw new Error(data.detail || 'Workspace load failed');
       hydrateElfFromDemo(data.elf);
       await hydrateSvdFromDemo(data.svd);
       onVectorArtifactsChanged(false);
+      syncLiveConfig();
     } catch (err) {
-      console.error('Demo load error:', err);
+      console.error('Workspace load error:', err);
     } finally {
-      demoBtn.disabled = false;
-      demoBtn.textContent = prev;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    }
+  }
+
+  const demoBtn = document.getElementById('btn-load-demo');
+  demoBtn?.addEventListener('click', () => loadVariantWorkspace('v2', demoBtn));
+  const f411Btn = document.getElementById('btn-load-f411-fw');
+  f411Btn?.addEventListener('click', () => loadVariantWorkspace('live_f411', f411Btn));
+  const dropF411Btn = document.getElementById('btn-dropzone-load-f411');
+  dropF411Btn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    loadVariantWorkspace('live_f411', dropF411Btn);
+  });
+
+  // If a real STM32F411RE hardware bridge is already connected on page load, auto-hydrate the flashed firmware & live stream!
+  window.addEventListener('workbench:hw-ready-connected', () => {
+    if (!appState.currentElfId) {
+      loadVariantWorkspace('live_f411', null).then(() => startLiveStream());
     }
   });
 
@@ -357,7 +381,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   initFaultTab();
   initCommandPalette();
   initLearningMode();
-  initHwBridge();
   initV2ModalsAndDemo();
+  initHwBridge();
   syncArtifactBadges();
 });

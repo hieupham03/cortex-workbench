@@ -73,6 +73,13 @@
               <enumeratedValues derivedFrom="GPIO_MODE_ENUM" />
             </field>
             <field>
+              <name>MODER13</name>
+              <description>Port x configuration bits (y = 13, BlackPill PC13 LED)</description>
+              <bitOffset>26</bitOffset>
+              <bitWidth>2</bitWidth>
+              <enumeratedValues derivedFrom="GPIO_MODE_ENUM" />
+            </field>
+            <field>
               <name>MODER0</name>
               <description>Port x configuration bits (y = 0)</description>
               <bitOffset>0</bitOffset>
@@ -110,7 +117,8 @@
           <access>read-only</access>
           <resetValue>0x00000000</resetValue>
           <fields>
-            <field><name>IDR5</name><description>Port input data bit 5</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+            <field><name>IDR13</name><description>Port input data bit 13 (PC13)</description><bitOffset>13</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+            <field><name>IDR5</name><description>Port input data bit 5 (PA5)</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
             <field><name>IDR0</name><description>Port input data bit 0</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
           </fields>
         </register>
@@ -121,7 +129,21 @@
           <size>32</size>
           <resetValue>0x00000000</resetValue>
           <fields>
-            <field><name>ODR5</name><description>Port output data bit 5 (LED)</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR15</name><description>Port output data bit 15</description><bitOffset>15</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR14</name><description>Port output data bit 14</description><bitOffset>14</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR13</name><description>Port output data bit 13 (BlackPill PC13 LED)</description><bitOffset>13</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR12</name><description>Port output data bit 12</description><bitOffset>12</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR11</name><description>Port output data bit 11</description><bitOffset>11</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR10</name><description>Port output data bit 10</description><bitOffset>10</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR9</name><description>Port output data bit 9</description><bitOffset>9</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR8</name><description>Port output data bit 8</description><bitOffset>8</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR7</name><description>Port output data bit 7</description><bitOffset>7</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR6</name><description>Port output data bit 6</description><bitOffset>6</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR5</name><description>Port output data bit 5 (Nucleo PA5 LED)</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR4</name><description>Port output data bit 4</description><bitOffset>4</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR3</name><description>Port output data bit 3</description><bitOffset>3</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR2</name><description>Port output data bit 2</description><bitOffset>2</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR1</name><description>Port output data bit 1</description><bitOffset>1</bitOffset><bitWidth>1</bitWidth></field>
             <field><name>ODR0</name><description>Port output data bit 0</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
           </fields>
         </register>

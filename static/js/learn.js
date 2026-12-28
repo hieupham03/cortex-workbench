@@ -4,7 +4,7 @@
  * stack frame diagrams, interview pitfalls, and equivalent GNU ARM Toolchain commands.
  */
 
-import { escapeHtml } from './app.js';
+import { escapeHtml } from './app.js?v=31';
 
 const STORAGE_KEY = 'cortex_wb_learning_mode';
 

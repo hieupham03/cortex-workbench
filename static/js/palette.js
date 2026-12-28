@@ -3,7 +3,7 @@
  * ELF symbols, SVD registers/bitfields, Vector IRQs, and workbench actions.
  */
 
-import { appState, escapeHtml, switchWorkbenchTab } from './app.js';
+import { appState, escapeHtml, switchWorkbenchTab } from './app.js?v=31';
 
 let isOpen = false;
 let activeIdx = 0;

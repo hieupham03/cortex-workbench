@@ -10,10 +10,17 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.core.hw_bridge import (
+    DWT_PCSR_ADDR,
     HardwareBridgeError,
+    NVIC_IABR0_ADDR,
+    NVIC_ISPR0_ADDR,
+    OPENOCD_TCL_DELIM,
     SCB_BFAR_ADDR,
     SCB_CFSR_ADDR,
+    SCB_CPUID_ADDR,
+    SCB_DHCSR_ADDR,
     SCB_HFSR_ADDR,
+    SCB_ICSR_ADDR,
     SCB_MMFAR_ADDR,
     decode_rsp_rle,
     encode_rsp_packet,
@@ -191,3 +198,101 @@ def test_reject_non_local_gdb_host() -> None:
     )
     assert r.status_code == 400
     assert "non-local" in r.json()["detail"].lower()
+
+
+class _FakeOpenOcdTclServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+
+    def __init__(self) -> None:
+        self.mem: dict[int, int] = {
+            SCB_CPUID_ADDR: 0x410FC241,  # STM32F411RE Cortex-M4 r0p1
+            DWT_PCSR_ADDR: 0x08000248,   # Running PC sample
+            SCB_ICSR_ADDR: 15,           # SysTick active
+            SCB_DHCSR_ADDR: 0x00000001,  # Running (S_HALT = 0)
+            NVIC_ISPR0_ADDR: 1 << 28,    # TIM2 pending
+            NVIC_IABR0_ADDR: 0,
+            SCB_CFSR_ADDR: 0x00000000,
+            SCB_HFSR_ADDR: 0x00000000,
+            SCB_BFAR_ADDR: 0x00000000,
+            0x40020014: 0x00000020,      # GPIOA->ODR (PA5 LED ON)
+        }
+        super().__init__(("127.0.0.1", 0), _FakeOpenOcdTclHandler)
+
+
+class _FakeOpenOcdTclHandler(socketserver.BaseRequestHandler):
+    def handle(self) -> None:
+        srv: _FakeOpenOcdTclServer = self.server  # type: ignore[assignment]
+        buf = bytearray()
+        while True:
+            chunk = self.request.recv(4096)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            while OPENOCD_TCL_DELIM in buf:
+                idx = buf.index(OPENOCD_TCL_DELIM)
+                cmd = bytes(buf[:idx]).decode("utf-8").strip()
+                del buf[: idx + 1]
+                if cmd.startswith("read_memory "):
+                    parts = cmd.split()
+                    addr = int(parts[1], 0)
+                    count = int(parts[3], 0)
+                    vals = [f"0x{srv.mem.get(addr + 4 * i, 0):08x}" for i in range(count)]
+                    reply = " ".join(vals)
+                elif cmd.startswith("write_memory "):
+                    parts = cmd.split()
+                    addr = int(parts[1], 0)
+                    val_tok = parts[3].strip("{}")
+                    srv.mem[addr] = int(val_tok, 0) & 0xFFFFFFFF
+                    reply = ""
+                else:
+                    reply = ""
+                self.request.sendall(reply.encode("utf-8") + OPENOCD_TCL_DELIM)
+
+
+def test_openocd_tcl_live_non_halting_and_websocket_stream() -> None:
+    """Connect OpenOcdTclAdapter over real loopback TCP :6666-style server and stream live WS telemetry."""
+    srv = _FakeOpenOcdTclServer()
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        r_conn = client.post(
+            "/api/v1/hw/connect",
+            json={"mode": "openocd_tcl", "host": "127.0.0.1", "port": port, "timeout_sec": 2.0},
+        )
+        assert r_conn.status_code == 200
+        st = r_conn.json()
+        assert st["connected"] is True
+        assert st["non_halting"] is True
+        assert "Cortex-M4" in st["target_info"]
+
+        # Non-halting live register write + verify
+        r_wr = client.post("/api/v1/hw/write-word", json={"address": "0x40020014", "value": "0x00000060"})
+        assert r_wr.status_code == 200
+        assert r_wr.json()["verified"] is True
+        assert srv.mem[0x40020014] == 0x00000060
+
+        # Live telemetry REST sample
+        r_sample = client.get("/api/v1/hw/live-sample?watch_addr=0x40020014")
+        assert r_sample.status_code == 200
+        smp = r_sample.json()
+        assert smp["non_halting"] is True
+        assert smp["halted"] is False
+        assert smp["pcsr"] == "0x08000248"
+        assert smp["vect_active"] == 15
+        assert smp["pending_irqs"] == [28]
+        assert smp["watch_value"] == "0x00000060"
+        assert smp["fault_detected"] is False
+
+        # Live WebSocket stream (/api/v1/hw/live-ws)
+        with client.websocket_connect("/api/v1/hw/live-ws") as ws:
+            ws.send_json({"action": "configure", "hz": 20, "watch_addr": "0x40020014"})
+            pkt = ws.receive_json()
+            assert pkt["connected"] is True
+            assert pkt["pcsr"] == "0x08000248"
+            assert pkt["vect_active"] == 15
+    finally:
+        client.post("/api/v1/hw/disconnect")
+        srv.shutdown()
+        srv.server_close()
+

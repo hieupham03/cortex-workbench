@@ -13,10 +13,13 @@ hidden_imports = [
     "uvicorn.protocols.http.h11_impl",
     "uvicorn.protocols.websockets",
     "uvicorn.protocols.websockets.auto",
+    "uvicorn.protocols.websockets.websockets_impl",
+    "uvicorn.protocols.websockets.websockets_sansio_impl",
     "uvicorn.lifespan",
     "uvicorn.lifespan.on",
     "multipart",
     "python_multipart",
+    *collect_submodules("websockets"),
     *collect_submodules("elftools"),
     *collect_submodules("app"),
 ]

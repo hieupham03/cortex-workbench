@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app.api import (
@@ -28,6 +28,17 @@ app = FastAPI(
 )
 
 ensure_cache_dir()
+
+
+@app.middleware("http")
+async def _no_stale_static_cache(request: Request, call_next) -> Response:
+    """Prevent Chromium heuristic caching from serving mismatched ES module versions."""
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/js/") or path.startswith("/static/css/"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
 
 app.include_router(routes_targets.router, prefix="/api/v1")
 app.include_router(routes_elf.router, prefix="/api/v1")

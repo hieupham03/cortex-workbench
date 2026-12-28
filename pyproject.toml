@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cortex-workbench"
-version = "3.0.0"
-description = "Local-first ARM Cortex-M Firmware Workbench: ELF Map, Stack/Disasm, Linker Mapper, SVD Builder, Vector Auditor, HardFault Decoder, Live GDB RSP Hardware Bridge & CI Quality Gate."
+version = "3.1.0"
+description = "Local-first ARM Cortex-M Firmware Workbench: Interactive CAD Schematics, ELF Map, Stack/Disasm, Linker Mapper, SVD Builder, Vector Auditor, HardFault Decoder, Realtime OpenOCD Live Telemetry & CI Quality Gate."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

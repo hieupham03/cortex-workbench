@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.schemas.fault import FaultDecodeResponse
 
-HwBridgeMode = Literal["mock", "gdb_rsp"]
+HwBridgeMode = Literal["mock", "gdb_rsp", "openocd_tcl"]
 
 
 class HwConnectRequest(BaseModel):
@@ -28,6 +28,7 @@ class HwStatusResponse(BaseModel):
     endpoint: str | None = None
     target_info: str | None = None
     simulated: bool = False
+    non_halting: bool = False
     last_error: str | None = None
 
 
@@ -87,3 +88,29 @@ class HwCrashPullResponse(BaseModel):
     stacked_pc: str | None = None
     stacked_lr: str | None = None
     decoded: FaultDecodeResponse
+
+
+class HwLiveTelemetryPacket(BaseModel):
+    """Realtime non-halting CoreSight / SCB / NVIC / Peripheral telemetry frame."""
+
+    ts_ms: int
+    connected: bool = True
+    simulated: bool = False
+    non_halting: bool = True
+    halted: bool = False
+    pcsr: str | None = None
+    running_symbol: str | None = None
+    vect_active: int = 0
+    vect_pending: int = 0
+    active_irqs: list[int] = Field(default_factory=list)
+    pending_irqs: list[int] = Field(default_factory=list)
+    cfsr: str = "0x00000000"
+    hfsr: str = "0x00000000"
+    bfar: str = "0x00000000"
+    fault_detected: bool = False
+    watch_addr: str | None = None
+    watch_value: str | None = None
+    watch_value_int: int | None = None
+    stack_used_bytes_est: int | None = None
+    stack_limit_bytes: int | None = None
+

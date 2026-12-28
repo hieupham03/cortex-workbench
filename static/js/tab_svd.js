@@ -4,8 +4,9 @@
  * enum dropdowns, editable hex decoder, and real-time bare-metal C bitmask codegen.
  */
 
-import { appState, escapeHtml, syncArtifactBadges } from './app.js';
-import { hwReadRegister32, hwWriteRegister32 } from './hw_bridge.js';
+import { appState, escapeHtml, syncArtifactBadges } from './app.js?v=31';
+import { hwReadRegister32, hwWriteRegister32, setLiveWatchAddress } from './hw_bridge.js?v=31';
+import { enhanceSchematicStage } from './schematic_engine.js?v=31';
 
 const FIELD_ACCENT_COLORS = [
   '#38BDF8', // sky
@@ -712,17 +713,16 @@ function renderPcbLedSimulator() {
   const regRO = isReadOnlyAccess(reg.access);
   const fields = (reg.fields || []).slice(0, 16);
   const activeBitsCount = toU32(svdState.currentValue).toString(2).replace(/0/g, '').length;
+  const modFieldsCount = (reg.fields || []).filter(
+    (f) => extractFieldValue(svdState.currentValue, f.bit_offset, f.bit_width) !== extractFieldValue(svdState.resetValue, f.bit_offset, f.bit_width)
+  ).length;
 
-  // Map up to 8 fields on Left LED bank & 8 fields on Right LED bank directly onto photographed SMD LEDs
-  const ledOverlays = fields
+  // Render up to 16 clickable SMD LED circuits (8 left bank + 8 right bank) on 8px blueprint grid
+  const ledCircuitsSvg = fields
     .map((f, idx) => {
       const isLeft = idx % 2 === 0;
-      const row = Math.floor(idx / 2); // 0..7 mapped across y=128..770
-      const cy = 128 + row * 82;
-      const ledX = isLeft ? 290 : 1310;
-      const chipX = isLeft ? 644 : 956;
-      const chipY = 330 + row * 34;
-      const labelX = isLeft ? 450 : 1150;
+      const row = Math.floor(idx / 2); // 0..7
+      const cy = 56 + row * 30;
 
       const val = extractFieldValue(svdState.currentValue, f.bit_offset, f.bit_width);
       const rst = extractFieldValue(svdState.resetValue, f.bit_offset, f.bit_width);
@@ -730,72 +730,225 @@ function renderPcbLedSimulator() {
       const isRO = regRO || isReadOnlyAccess(f.access);
 
       const enumObj = (f.enums || []).find((e) => e.value === val);
-      const stateTag = enumObj ? enumObj.name.slice(0, 9) : val === 0 ? 'OFF (0)' : `ON (0x${val.toString(16).toUpperCase()})`;
+      const stateTag = enumObj ? enumObj.name.slice(0, 8) : val === 0 ? 'OFF (0)' : `0x${val.toString(16).toUpperCase()}`;
 
-      // Physical hardware LED color & animation driven by real bit value
       let ledColor = null;
-      let traceAnim = '';
+      let animCls = '';
       if (val === 1) {
-        ledColor = '#10b981'; // Emerald (Output / Enabled)
+        ledColor = '#2DD4BF'; // Teal/Emerald (Output / Enabled)
+        animCls = 'sch-flow-slow';
       } else if (val === 2) {
-        ledColor = '#38bdf8'; // Sky Cyan (Alternate / Clock / PWM)
-        traceAnim = 'anim-bus-flow';
+        ledColor = '#38BDF8'; // Sky Blue (Alternate / Clock / PWM)
+        animCls = 'sch-flow-fwd';
       } else if (val >= 3) {
-        ledColor = '#f59e0b'; // Amber (Analog / High Multi-bit)
-        traceAnim = 'anim-bus-amber';
+        ledColor = '#F59E0B'; // Amber (Analog / High Multi-bit)
+        animCls = 'sch-flow-fast';
       }
 
-      const glowSvg = ledColor
-        ? `
-          <circle cx="${ledX}" cy="${cy}" r="30" fill="${ledColor}" fill-opacity="0.28" class="anim-led-glow" />
-          <circle cx="${ledX}" cy="${cy}" r="14" fill="${ledColor}" fill-opacity="0.92" />
-          <circle cx="${ledX}" cy="${cy}" r="5.5" fill="#ffffff" fill-opacity="0.95" />
-          <path d="M ${chipX} ${chipY} L ${isLeft ? 500 : 1100} ${chipY} L ${isLeft ? 380 : 1220} ${cy} L ${ledX} ${cy}" fill="none" stroke="${ledColor}" stroke-width="3.5" stroke-opacity="0.85" class="${traceAnim}" />
-        `
-        : `<circle cx="${ledX}" cy="${cy}" r="12" fill="#090b10" fill-opacity="0.4" stroke="#334155" stroke-width="1.5" />`;
+      const pinX = isLeft ? 360 : 600;
+      const resStartX = isLeft ? 276 : 684;
+      const resX = isLeft ? 248 : 684;
+      const ledX = isLeft ? 214 : 746;
+      const boxX = isLeft ? 16 : 770;
+      const tracePath = isLeft
+        ? `M 360 ${cy} H 276 M 248 ${cy} H 224`
+        : `M 600 ${cy} H 684 M 712 ${cy} H 736`;
+      const pktPath = isLeft ? `M 360 ${cy} H 224` : `M 600 ${cy} H 736`;
 
-      const modRing = isMod
-        ? `<circle cx="${isLeft ? 160 : 1440}" cy="${cy}" r="22" fill="none" stroke="#f59e0b" stroke-width="3.5" />`
-        : '';
+      const ledSvg = ledColor
+        ? `
+          <circle cx="${ledX}" cy="${cy}" r="12" fill="${ledColor}" fill-opacity="0.24" class="sch-led-halo" filter="url(#svd-glow-led)" />
+          <circle cx="${ledX}" cy="${cy}" r="6.5" fill="#090D16" stroke="${ledColor}" stroke-width="1.5" />
+          <circle cx="${ledX}" cy="${cy}" r="3.8" fill="${ledColor}" />
+          <circle cx="${ledX}" cy="${cy}" r="1.4" fill="#F8FAFC" />
+        `
+        : `
+          <circle cx="${ledX}" cy="${cy}" r="6.5" fill="#090D16" stroke="#334155" stroke-width="1.5" />
+          <circle cx="${ledX}" cy="${cy}" r="2.5" fill="#1E293B" />
+        `;
+
+      const badgeStroke = isMod ? '#F59E0B' : ledColor || '#334155';
+      const accentBarX = isLeft ? boxX : boxX + 171;
+      const msb = f.bit_offset + f.bit_width - 1;
+      const bitRangeStr = f.bit_width > 1 ? `[${msb}:${f.bit_offset}]` : `[${f.bit_offset}]`;
+      const maskHex = '0x' + ((fieldMask(f.bit_width) << f.bit_offset) >>> 0).toString(16).toUpperCase().padStart(8, '0');
+      const enumHint = enumObj ? `${enumObj.name} (${val})` : `${val} (0x${val.toString(16).toUpperCase()})`;
 
       return `
-        <g data-pcb-field="${escapeHtml(f.name)}" class="${isRO ? 'opacity-70' : 'cursor-pointer'}">
-          ${glowSvg}
-          ${modRing}
-          <rect x="${labelX - 104}" y="${cy - 18}" width="208" height="36" rx="6" fill="#090d16" fill-opacity="0.88" stroke="${isMod ? '#f59e0b' : ledColor || '#334155'}" stroke-width="1.5" />
-          <text x="${labelX}" y="${cy - 2}" text-anchor="middle" fill="#f8fafc" font-family="JetBrains Mono, monospace" font-size="13" font-weight="700">${escapeHtml(f.name)}</text>
-          <text x="${labelX}" y="${cy + 13}" text-anchor="middle" fill="${ledColor || '#94a3b8'}" font-family="JetBrains Mono, monospace" font-size="12">${escapeHtml(stateTag)}</text>
+        <g data-pcb-field="${escapeHtml(f.name)}" data-hl-group="fld-${escapeHtml(f.name)}"
+           data-tip-badge="BITFIELD ${bitRangeStr} · ${escapeHtml(f.access || reg.access || 'rw')}"
+           data-tip-accent="${isMod ? '#F59E0B' : ledColor || '#38BDF8'}"
+           data-tip-title="${escapeHtml(periph.peripheral)}->${escapeHtml(reg.name)}.${escapeHtml(f.name)}"
+           data-tip-body="${escapeHtml((f.description || 'Click trực tiếp lên mạch/LED để chuyển trạng thái bitfield này.').slice(0, 180))}"
+           data-tip-metrics="Hiện tại=${escapeHtml(enumHint)} | Reset=${rst} | Mask=${maskHex}"
+           data-tip-learn="rmw_bitmask"
+           data-tip-hint="${isRO ? 'Read-Only (không thể ghi)' : 'Click để đổi trạng thái · Kéo sóng bên dưới để tô bit'}"
+           class="${isRO ? 'opacity-65' : 'cursor-pointer'}">
+          <!-- Full-row transparent hit rect for reliable hover/click -->
+          <rect x="${isLeft ? 16 : 584}" y="${cy - 13}" width="360" height="26" fill="transparent" />
+          <!-- IC Pin -->
+          <rect x="${isLeft ? 360 : 584}" y="${cy - 3.5}" width="16" height="7" rx="1" fill="#0F172A" stroke="${ledColor || '#334155'}" stroke-width="1.2" />
+          <!-- PCB Trace & Live Signal -->
+          <path d="${tracePath}" class="sch-trace" />
+          ${ledColor ? `<path d="${pktPath}" class="sch-packet ${animCls}" stroke="${ledColor}" stroke-width="2" />` : ''}
+          <!-- SMD Resistor Symbol -->
+          <rect x="${resX}" y="${cy - 4.5}" width="28" height="9" rx="1.5" fill="#0F172A" stroke="${ledColor || '#475569'}" stroke-width="1.2" />
+          <line x1="${resX + 7}" y1="${cy - 4}" x2="${resX + 7}" y2="${cy + 4}" stroke="#F59E0B" stroke-width="1.2" opacity="0.65" />
+          <line x1="${resX + 14}" y1="${cy - 4}" x2="${resX + 14}" y2="${cy + 4}" stroke="#38BDF8" stroke-width="1.2" opacity="0.65" />
+          <line x1="${resX + 21}" y1="${cy - 4}" x2="${resX + 21}" y2="${cy + 4}" stroke="#94A3B8" stroke-width="1.2" opacity="0.55" />
+          <!-- SMD LED Diode -->
+          ${ledSvg}
+          <!-- Field Control Pill -->
+          <rect x="${boxX}" y="${cy - 11}" width="174" height="22" rx="3" fill="#0F172A" stroke="${badgeStroke}" stroke-width="${isMod ? 1.5 : 1}" />
+          <rect x="${accentBarX}" y="${cy - 11}" width="3" height="22" rx="1" fill="${isMod ? '#F59E0B' : ledColor || '#334155'}" />
+          <text x="${boxX + 9}" y="${cy + 3.5}" class="sch-mono" font-size="9" font-weight="700" fill="#F8FAFC">${escapeHtml(f.name.slice(0, 10))}</text>
+          <text x="${boxX + 165}" y="${cy + 3.5}" text-anchor="end" class="sch-mono" font-size="8.5" fill="${ledColor || '#94A3B8'}">${escapeHtml(stateTag)}</text>
         </g>
       `;
     })
     .join('');
 
+  // Integrated 32-Channel Digital Logic Analyzer Waveform at bottom (y=310..396) with Drag-to-Paint hit targets
+  const waveX0 = 32;
+  const waveW = 896;
+  const step = waveW / 32;
+  const yHi = 340;
+  const yLo = 370;
+  const waveParts = [];
+  const waveDots = [];
+  const waveHits = [];
+  for (let i = 0; i < 32; i += 1) {
+    const bit = 31 - i;
+    const x0 = waveX0 + i * step;
+    const x1 = x0 + step;
+    const val = (svdState.currentValue >>> bit) & 1;
+    const rst = (svdState.resetValue >>> bit) & 1;
+    const y = val === 1 ? yHi : yLo;
+    const mod = val !== rst;
+    const ownerField = (reg.fields || []).find((f) => bit >= f.bit_offset && bit < f.bit_offset + f.bit_width);
+    const bitRO = regRO || (ownerField && isReadOnlyAccess(ownerField.access));
+    if (i === 0) {
+      waveParts.push(`M ${x0.toFixed(1)} ${y}`);
+    } else {
+      const prevY = ((svdState.currentValue >>> (32 - i)) & 1) === 1 ? yHi : yLo;
+      if (prevY !== y) waveParts.push(`L ${x0.toFixed(1)} ${y}`);
+    }
+    waveParts.push(`L ${x1.toFixed(1)} ${y}`);
+    const cx = x0 + step / 2;
+    const dotFill = mod ? '#F59E0B' : val === 1 ? '#38BDF8' : '#334155';
+    waveDots.push(`<circle cx="${cx.toFixed(1)}" cy="384" r="${val === 1 || mod ? 3 : 2}" fill="${dotFill}" />`);
+    if (bit % 4 === 0) {
+      waveDots.push(`<text x="${cx.toFixed(1)}" y="396" text-anchor="middle" class="sch-sub" fill="#64748B">b${bit}</text>`);
+    }
+    waveHits.push(`
+      <rect x="${x0.toFixed(1)}" y="326" width="${step.toFixed(1)}" height="72"
+            fill="transparent" class="${bitRO ? 'cursor-not-allowed' : 'cursor-pointer'}"
+            data-wave-bit="${bit}" data-wave-ro="${bitRO ? '1' : '0'}"
+            ${ownerField ? `data-hl-group="fld-${escapeHtml(ownerField.name)}"` : ''}
+            data-tip-badge="LOGIC CHANNEL · BIT ${bit}"
+            data-tip-accent="${mod ? '#F59E0B' : val ? '#2DD4BF' : '#64748B'}"
+            data-tip-title="Bit ${bit} (${ownerField ? escapeHtml(ownerField.name) : 'Reserved'}) = ${val}"
+            data-tip-body="${ownerField ? escapeHtml((ownerField.description || 'Thuộc bitfield ' + ownerField.name).slice(0, 140)) : 'Bit dự phòng (Reserved) trong thanh ghi 32-bit.'}"
+            data-tip-metrics="Bit=${bit} | Giá trị=${val} | Reset=${rst}"
+            data-tip-hint="${bitRO ? 'Read-Only' : 'Click hoặc nhấn giữ & kéo ngang để tô nhiều bit 0/1!'}" />
+    `);
+  }
+
   stage.innerHTML = `
-    <div class="pcb-sim-frame max-w-[1000px] mx-auto">
-      <img src="/static/img/gpio_mcu_board.jpg" alt="ARM Cortex-M GPIO and SMD LED hardware board" class="pcb-sim-photo" />
-      <svg viewBox="0 0 1600 900" class="pcb-sim-svg" role="img" aria-label="Interactive SMD LED and GPIO pin simulator driven by live register bits">
-        ${ledOverlays}
-        <!-- Center MCU Die Live Telemetry -->
-        <rect x="652" y="302" width="296" height="296" rx="14" fill="#090d16" fill-opacity="0.68" stroke="${activeBitsCount > 0 ? '#2dd4bf' : '#334155'}" stroke-width="2.5" />
-        <text x="800" y="390" text-anchor="middle" fill="#2dd4bf" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700">${escapeHtml(periph.peripheral)}-&gt;${escapeHtml(reg.name)}</text>
-        <text x="800" y="446" text-anchor="middle" fill="#f8fafc" font-family="JetBrains Mono, monospace" font-size="30" font-weight="700">${formatU32Hex(svdState.currentValue)}</text>
-        <text x="800" y="486" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="17">ADDR ${escapeHtml(reg.absolute_address)}</text>
-        <text x="800" y="532" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="16">${activeBitsCount} / 32 BITS HIGH</text>
+    <div class="svg-schematic-frame max-w-[1060px] mx-auto">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" role="img" aria-label="Interactive Peripheral IC, SMD LED Circuits, and 32-bit Logic Analyzer Schematic">
+        <defs>
+          <filter id="svd-glow-led" x="-60%" y="-60%" width="220%" height="220%">
+            <feGaussianBlur stdDeviation="2.5" result="blur" />
+            <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+          </filter>
+        </defs>
+
+        <!-- Corner Fiducials -->
+        <g stroke="#334155" stroke-width="1" fill="none" opacity="0.55">
+          <path d="M 8 16 V 8 H 16" /><path d="M 944 8 H 952 V 16" />
+          <path d="M 8 404 V 412 H 16" /><path d="M 944 412 H 952 V 404" />
+        </g>
+
+        <!-- Top Schematic Header -->
+        <text x="480" y="22" text-anchor="middle" class="sch-sub" fill="#94A3B8" letter-spacing="0.1em">CLICK ANY LED / BITFIELD TO CYCLE STATE · LIVE REGISTER BUS</text>
+
+        <!-- Left & Right LED Circuits -->
+        ${ledCircuitsSvg}
+
+        <!-- Center Peripheral IC Package -->
+        <g id="gpio-ic"
+           data-tip-badge="MMIO REGISTER · ${escapeHtml(periph.peripheral)}"
+           data-tip-accent="#2DD4BF"
+           data-tip-title="${escapeHtml(periph.peripheral)}->${escapeHtml(reg.name)} (${escapeHtml(reg.absolute_address)})"
+           data-tip-body="${escapeHtml((reg.description || 'Thanh ghi ngoại vi ánh xạ bộ nhớ (Memory-Mapped I/O).').slice(0, 180))}"
+           data-tip-metrics="Current=${formatU32Hex(svdState.currentValue)} | Reset=${escapeHtml(reg.reset_value)} | Offset=${escapeHtml(reg.address_offset)}"
+           data-tip-learn="derived_from">
+          <rect x="376" y="34" width="208" height="252" rx="8" fill="#0F172A" stroke="${activeBitsCount > 0 ? '#2DD4BF' : '#334155'}" stroke-width="1.5" />
+          <rect x="384" y="42" width="192" height="236" rx="4" fill="#090D16" stroke="#334155" stroke-width="1.5" />
+
+          <!-- Pin-1 Orientation Dot & Live Status LED -->
+          <circle cx="396" cy="54" r="3.5" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+          <text x="406" y="57" class="sch-sub" fill="#94A3B8">MMIO REG</text>
+          <circle cx="564" cy="54" r="6.5" fill="#2DD4BF" fill-opacity="0.25" class="sch-led-halo" filter="url(#svd-glow-led)" />
+          <circle cx="564" cy="54" r="3" fill="#2DD4BF" />
+
+          <!-- Peripheral & Register Title -->
+          <text x="480" y="92" text-anchor="middle" class="sch-title" font-size="14" fill="#2DD4BF">${escapeHtml(periph.peripheral)}-&gt;${escapeHtml(reg.name)}</text>
+          <text x="480" y="108" text-anchor="middle" class="sch-sub" fill="#94A3B8">ADDR ${escapeHtml(reg.absolute_address)} · ${reg.size_bits}-BIT</text>
+
+          <!-- Live Hex Display Chamber -->
+          <rect x="396" y="122" width="168" height="44" rx="4" fill="#0F172A" stroke="#38BDF8" stroke-width="1.2" />
+          <text x="480" y="136" text-anchor="middle" class="sch-sub" fill="#94A3B8">CURRENT VALUE</text>
+          <text x="480" y="156" text-anchor="middle" class="sch-mono" font-size="16" font-weight="700" fill="#F8FAFC">${formatU32Hex(svdState.currentValue)}</text>
+
+          <!-- Reset vs Active Metrics -->
+          <rect x="396" y="176" width="80" height="40" rx="3" fill="#0F172A" stroke="#334155" stroke-width="1" />
+          <text x="436" y="191" text-anchor="middle" class="sch-sub" fill="#94A3B8">BITS HIGH</text>
+          <text x="436" y="207" text-anchor="middle" class="sch-sec" fill="#38BDF8">${activeBitsCount} / 32</text>
+
+          <rect x="484" y="176" width="80" height="40" rx="3" fill="#0F172A" stroke="${modFieldsCount > 0 ? '#F59E0B' : '#334155'}" stroke-width="1" />
+          <text x="524" y="191" text-anchor="middle" class="sch-sub" fill="#94A3B8">MODIFIED</text>
+          <text x="524" y="207" text-anchor="middle" class="sch-sec" fill="${modFieldsCount > 0 ? '#F59E0B' : '#94A3B8'}">${modFieldsCount} FLD</text>
+
+          <!-- LED Mode Key inside IC -->
+          <rect x="396" y="226" width="168" height="40" rx="3" fill="#0F172A" stroke="#334155" stroke-width="1" />
+          <circle cx="410" cy="240" r="3" fill="#2DD4BF" /><text x="418" y="243" class="sch-sub" fill="#CBD5E1">1: ON/OUT</text>
+          <circle cx="490" cy="240" r="3" fill="#38BDF8" /><text x="498" y="243" class="sch-sub" fill="#CBD5E1">2: ALT/AF</text>
+          <circle cx="410" cy="256" r="3" fill="#F59E0B" /><text x="418" y="259" class="sch-sub" fill="#CBD5E1">3+: MULTI</text>
+          <circle cx="490" cy="256" r="3" fill="#334155" /><text x="498" y="259" class="sch-sub" fill="#94A3B8">0: RESET</text>
+        </g>
+
+        <!-- Bottom Integrated 32-Channel Digital Logic Analyzer -->
+        <g id="logic-waveform">
+          <rect x="16" y="302" width="928" height="104" rx="6" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+          <text x="32" y="320" class="sch-bus" fill="#38BDF8">32-CHANNEL LOGIC ANALYZER (DRAG ACROSS BITS TO PAINT 0/1)</text>
+          <text x="928" y="320" text-anchor="end" class="sch-rail" fill="#94A3B8">RESET: ${escapeHtml(reg.reset_value)} · ACCESS: ${escapeHtml(reg.access || 'read-write')}</text>
+          <line x1="32" y1="${yHi}" x2="928" y2="${yHi}" stroke="#1E293B" stroke-dasharray="3 4" />
+          <line x1="32" y1="${yLo}" x2="928" y2="${yLo}" stroke="#1E293B" stroke-dasharray="3 4" />
+          <path d="${waveParts.join(' ')}" fill="none" stroke="#2DD4BF" stroke-width="2" stroke-linejoin="round" />
+          ${waveDots.join('')}
+          ${waveHits.join('')}
+        </g>
       </svg>
     </div>
   `;
 
+  enhanceSchematicStage(stage, {
+    title: `Peripheral IC & Logic Analyzer · ${periph.peripheral}->${reg.name}`,
+  });
+
   // Clicking any LED / pin overlay cycles that field's enum or toggles its bit!
   stage.querySelectorAll('[data-pcb-field]').forEach((g) => {
-    g.addEventListener('click', () => {
-      if (regRO) return;
+    g.addEventListener('click', (e) => {
+      if (e.altKey || regRO) return;
       const f = reg.fields.find((item) => item.name === g.dataset.pcbField);
       if (!f || isReadOnlyAccess(f.access)) return;
       const cur = extractFieldValue(svdState.currentValue, f.bit_offset, f.bit_width);
       const maxVal = fieldMask(f.bit_width);
       let nextFieldVal = 0;
       if (f.enums && f.enums.length > 0) {
-        const idx = f.enums.findIndex((e) => e.value === cur);
+        const idx = f.enums.findIndex((eItem) => eItem.value === cur);
         nextFieldVal = f.enums[(idx + 1) % f.enums.length].value;
       } else {
         nextFieldVal = cur >= maxVal ? 0 : cur + 1;
@@ -803,6 +956,62 @@ function renderPcbLedSimulator() {
       applyRegisterValue(insertFieldValue(svdState.currentValue, f.bit_offset, f.bit_width, nextFieldVal));
     });
   });
+
+  // Drag-to-Paint across the 32-Channel Digital Logic Analyzer Waveform!
+  const waveGroup = stage.querySelector('#logic-waveform');
+  if (waveGroup && !regRO) {
+    let painting = false;
+    let paintTargetBitVal = 1;
+    let draftValue = svdState.currentValue;
+    let changedDuringPaint = false;
+
+    const paintBitEl = (bitEl) => {
+      if (!bitEl || bitEl.dataset.waveRo === '1') return;
+      const bit = Number(bitEl.dataset.waveBit);
+      if (!Number.isInteger(bit) || bit < 0 || bit > 31) return;
+      const mask = (1 << bit) >>> 0;
+      const next = paintTargetBitVal ? ((draftValue | mask) >>> 0) : ((draftValue & (~mask >>> 0)) >>> 0);
+      if (next !== draftValue) {
+        draftValue = next;
+        changedDuringPaint = true;
+        bitEl.setAttribute('fill', paintTargetBitVal ? 'rgba(45,212,191,0.22)' : 'rgba(244,63,94,0.18)');
+      }
+    };
+
+    const onWaveMove = (e) => {
+      if (!painting) return;
+      const elUnder = document.elementFromPoint(e.clientX, e.clientY);
+      const hit = elUnder?.closest?.('[data-wave-bit]');
+      if (hit && waveGroup.contains(hit)) paintBitEl(hit);
+    };
+
+    const onWaveUp = () => {
+      if (!painting) return;
+      painting = false;
+      window.removeEventListener('pointermove', onWaveMove);
+      window.removeEventListener('pointerup', onWaveUp);
+      if (changedDuringPaint) {
+        applyRegisterValue(draftValue);
+      }
+    };
+
+    waveGroup.addEventListener('pointerdown', (e) => {
+      if (e.altKey) return;
+      const hit = e.target.closest?.('[data-wave-bit]');
+      if (!hit || hit.dataset.waveRo === '1') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const bit = Number(hit.dataset.waveBit);
+      const curBit = (svdState.currentValue >>> bit) & 1;
+      paintTargetBitVal = curBit ? 0 : 1;
+      draftValue = svdState.currentValue;
+      changedDuringPaint = false;
+      painting = true;
+      paintBitEl(hit);
+      window.addEventListener('pointermove', onWaveMove);
+      window.addEventListener('pointerup', onWaveUp);
+    });
+  }
 }
 
 function applyRegisterValue(nextU32) {
@@ -823,6 +1032,7 @@ function selectRegister(reg, highlightFieldName = null) {
   svdState.resetValue = toU32(Number.parseInt(reg.reset_value, 16) || 0);
   svdState.currentValue = svdState.resetValue;
   svdState.highlightedFieldName = highlightFieldName;
+  setLiveWatchAddress(reg.absolute_address);
 
   renderRegisterList();
 
@@ -1027,19 +1237,60 @@ async function renderSequencePanel() {
   panel.classList.remove('hidden');
   if (cnt) cnt.textContent = String(svdState.pinnedSteps.length);
   if (chips) {
-    chips.innerHTML = svdState.pinnedSteps
-      .map(
-        (s, i) => `
-          <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-surface border border-hairline text-[11px] font-mono text-slate-200">
-            ${i + 1}. ${escapeHtml(s.peripheral)}-&gt;${escapeHtml(s.register)} (${escapeHtml(s.value_hex)})
-            <button type="button" data-rm-seq="${i}" aria-label="Remove step" class="text-rose-400 hover:text-rose-300">×</button>
-          </span>
-        `
-      )
-      .join('');
+    let dragFromIdx = null;
+    const rccIdx = svdState.pinnedSteps.findIndex((s) => s.peripheral.toUpperCase().startsWith('RCC'));
+    const periphBeforeRcc = rccIdx > 0;
+    chips.innerHTML =
+      svdState.pinnedSteps
+        .map(
+          (s, i) => `
+            <span draggable="true" data-seq-idx="${i}"
+                  title="Kéo thả để sắp xếp lại thứ tự khởi tạo thanh ghi"
+                  class="seq-chip-draggable inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-surface border border-hairline text-[11px] font-mono text-slate-200">
+              <span class="text-slate-500">⋮⋮</span>
+              ${i + 1}. ${escapeHtml(s.peripheral)}-&gt;${escapeHtml(s.register)} (${escapeHtml(s.value_hex)})
+              <button type="button" data-rm-seq="${i}" aria-label="Remove step" class="text-rose-400 hover:text-rose-300">×</button>
+            </span>
+          `
+        )
+        .join('') +
+      (periphBeforeRcc
+        ? '<span class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/45 text-[11px] font-mono text-amber-300">⚠ Kéo RCC lên bước #1 để bật Clock trước khi cấu hình ngoại vi!</span>'
+        : '');
+
     chips.querySelectorAll('[data-rm-seq]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         svdState.pinnedSteps.splice(Number(btn.dataset.rmSeq), 1);
+        renderSequencePanel();
+      });
+    });
+
+    chips.querySelectorAll('[data-seq-idx]').forEach((chip) => {
+      chip.addEventListener('dragstart', (e) => {
+        dragFromIdx = Number(chip.dataset.seqIdx);
+        e.dataTransfer.effectAllowed = 'move';
+        chip.classList.add('opacity-50');
+      });
+      chip.addEventListener('dragend', () => {
+        chip.classList.remove('opacity-50');
+        chips.querySelectorAll('.drag-over-chip').forEach((c) => c.classList.remove('drag-over-chip'));
+      });
+      chip.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        chip.classList.add('drag-over-chip');
+      });
+      chip.addEventListener('dragleave', () => {
+        chip.classList.remove('drag-over-chip');
+      });
+      chip.addEventListener('drop', (e) => {
+        e.preventDefault();
+        chip.classList.remove('drag-over-chip');
+        const toIdx = Number(chip.dataset.seqIdx);
+        if (dragFromIdx === null || dragFromIdx === toIdx) return;
+        const [moved] = svdState.pinnedSteps.splice(dragFromIdx, 1);
+        svdState.pinnedSteps.splice(toIdx, 0, moved);
+        dragFromIdx = null;
         renderSequencePanel();
       });
     });
@@ -1333,6 +1584,19 @@ export function initSvdTab() {
       );
     } catch (err) {
       showSvdHwFeedback(err.message || 'Hardware write failed.', true);
+    }
+  });
+
+  // Live Realtime WebSocket Register Sync (Tab 2 LEDs & 32-bit Waveform track real STM32F411RE 1:1!)
+  window.addEventListener('workbench:hw-live-tick', (e) => {
+    const pkt = e.detail;
+    const reg = svdState.activeRegister;
+    if (!pkt || !reg || pkt.watch_value_int == null) return;
+    if (String(pkt.watch_addr || '').toUpperCase() !== String(reg.absolute_address || '').toUpperCase()) return;
+    if (document.activeElement?.id === 'svd-hex-input') return;
+    const nextU32 = pkt.watch_value_int >>> 0;
+    if (nextU32 !== svdState.currentValue) {
+      applyRegisterValue(nextU32);
     }
   });
 

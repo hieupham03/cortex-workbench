@@ -7,27 +7,40 @@ and QEMU Cortex-M (:1234) over TCP using authentic GDB RSP framing ($payload#che
 from __future__ import annotations
 
 import ipaddress
+import math
+import re
 import socket
 import struct
 import threading
+import time
 from abc import ABC, abstractmethod
 
-from app.core.fault_decoder import decode_cortex_m_fault
+from app.core.fault_decoder import _resolve_addr_in_elf, decode_cortex_m_fault
 from app.schemas.fault import FaultDecodeRequest
 from app.schemas.hw import (
     HwBridgeMode,
     HwConnectRequest,
     HwCrashPullResponse,
+    HwLiveTelemetryPacket,
     HwReadMemResponse,
     HwStatusResponse,
     HwWriteWordResponse,
 )
 
-# ARMv7-M System Control Block (SCB) Fault Register Addresses
+# ARMv7-M CoreSight / System Control Block (SCB) / NVIC Register Addresses
+DWT_PCSR_ADDR = 0xE000101C   # Program Counter Sample Register (live non-halting PC sample!)
+SCB_CPUID_ADDR = 0xE000ED00  # CPUID Base Register (Cortex-M4 = 0x410FC241)
+SCB_ICSR_ADDR = 0xE000ED04   # Interrupt Control & State (VECTACTIVE[8:0], VECTPENDING[20:12])
 SCB_CFSR_ADDR = 0xE000ED28
 SCB_HFSR_ADDR = 0xE000ED2C
 SCB_MMFAR_ADDR = 0xE000ED34
 SCB_BFAR_ADDR = 0xE000ED38
+SCB_DHCSR_ADDR = 0xE000EDF0  # Debug Halting Control & Status (bit 17 = S_HALT)
+NVIC_ISPR0_ADDR = 0xE000E200  # Interrupt Set-Pending Register 0 (IRQ 0..31)
+NVIC_IABR0_ADDR = 0xE000E300  # Interrupt Active Bit Register 0 (IRQ 0..31)
+OPENOCD_TCL_DELIM = b"\x1a"
+_HEX_WORD_RE = re.compile(r"0x[0-9a-fA-F]{1,8}")
+_MDW_LINE_RE = re.compile(r"0x[0-9a-fA-F]+:\s*([0-9a-fA-F\s]+)")
 
 
 class HardwareBridgeError(ValueError):
@@ -96,12 +109,13 @@ def _validate_local_or_lan_host(host: str) -> None:
 
 
 class BaseHardwareAdapter(ABC):
-    """Abstract interface shared by GdbRspAdapter and MockHardwareAdapter."""
+    """Abstract interface shared by GdbRspAdapter, OpenOcdTclAdapter, and MockHardwareAdapter."""
 
     mode: HwBridgeMode
     endpoint: str
     target_info: str
     simulated: bool
+    non_halting: bool = False
 
     @abstractmethod
     def read_memory(self, address: int, size_bytes: int) -> bytes: ...
@@ -256,15 +270,155 @@ class GdbRspAdapter(BaseHardwareAdapter):
             self._sock = None
 
 
+class OpenOcdTclAdapter(BaseHardwareAdapter):
+    """Non-halting live SWD/AHB-AP client over OpenOCD Tcl RPC port (default 127.0.0.1:6666).
+
+    OpenOCD listens on port 6666 using 0x1A as the request/response delimiter and allows
+    reading STM32F411RE SRAM, peripherals, DWT->PCSR, SCB->ICSR, NVIC->IABR, and CFSR
+    at 10-20 Hz WITHOUT halting the running Cortex-M4 CPU!
+    """
+
+    mode: HwBridgeMode = "openocd_tcl"
+    simulated: bool = False
+    non_halting: bool = True
+
+    def __init__(self, host: str, port: int = 6666, timeout_sec: float = 2.0) -> None:
+        _validate_local_or_lan_host(host)
+        self.endpoint = f"{host}:{port}"
+        self.target_info = f"OpenOCD Live Tcl ({self.endpoint} · Non-Halting SWD)"
+        self._sock: socket.socket | None = None
+        self._use_mdw_fallback: bool = False
+        try:
+            sock = socket.create_connection((host, port), timeout=timeout_sec)
+            sock.settimeout(timeout_sec)
+            self._sock = sock
+            # Probe CPUID (0xE000ED00) to confirm live SWD AHB-AP access & OpenOCD command syntax
+            cpuid = self.read_word32(SCB_CPUID_ADDR)
+            partno = (cpuid >> 4) & 0xFFF
+            core_name = {0xC24: "Cortex-M4", 0xC23: "Cortex-M3", 0xC27: "Cortex-M7", 0xC20: "Cortex-M0"}.get(
+                partno, f"ARM Part 0x{partno:03X}"
+            )
+            self.target_info = f"OpenOCD Live ({self.endpoint}) · {core_name} (CPUID 0x{cpuid:08X})"
+        except OSError as exc:
+            self.close()
+            raise HardwareBridgeError(
+                f"Cannot connect to OpenOCD Tcl server at {host}:{port}: {exc}. "
+                "Start OpenOCD for STM32F411RE with: openocd -f interface/stlink.cfg -f target/stm32f4x.cfg"
+            ) from exc
+
+    def _exec_tcl(self, cmd: str) -> str:
+        if self._sock is None:
+            raise HardwareBridgeError("OpenOCD Tcl socket is not connected.")
+        try:
+            self._sock.sendall(cmd.encode("ascii") + OPENOCD_TCL_DELIM)
+            buf = bytearray()
+            while True:
+                chunk = self._sock.recv(4096)
+                if not chunk:
+                    raise HardwareBridgeError("OpenOCD Tcl server closed connection unexpectedly.")
+                idx = chunk.find(OPENOCD_TCL_DELIM)
+                if idx >= 0:
+                    buf.extend(chunk[:idx])
+                    break
+                buf.extend(chunk)
+            return buf.decode("utf-8", errors="replace").strip()
+        except OSError as exc:
+            raise HardwareBridgeError(f"OpenOCD Tcl RPC error: {exc}") from exc
+
+    def read_words32(self, address: int, count: int = 1) -> list[int]:
+        if not self._use_mdw_fallback:
+            reply = self._exec_tcl(f"read_memory 0x{address:08x} 32 {count}")
+            if "invalid command" in reply.lower():
+                self._use_mdw_fallback = True
+            else:
+                matches = _HEX_WORD_RE.findall(reply)
+                if len(matches) >= count:
+                    return [int(m, 16) & 0xFFFFFFFF for m in matches[:count]]
+                # Some OpenOCD builds omit 0x prefix in read_memory
+                tokens = reply.split()
+                if len(tokens) >= count:
+                    try:
+                        return [int(t, 0) & 0xFFFFFFFF for t in tokens[:count]]
+                    except ValueError:
+                        pass
+                raise HardwareBridgeError(
+                    f"OpenOCD read_memory failed at 0x{address:08X}: {reply!r}"
+                )
+
+        # Fallback for OpenOCD <= 0.10: capture "mdw 0x... count"
+        reply = self._exec_tcl(f'capture "mdw 0x{address:08x} {count}"')
+        words: list[int] = []
+        for line in reply.splitlines():
+            m = _MDW_LINE_RE.search(line)
+            if m:
+                for tok in m.group(1).strip().split():
+                    words.append(int(tok, 16) & 0xFFFFFFFF)
+        if len(words) < count:
+            raise HardwareBridgeError(f"OpenOCD mdw failed at 0x{address:08X}: {reply!r}")
+        return words[:count]
+
+    def read_memory(self, address: int, size_bytes: int) -> bytes:
+        aligned = address & ~3
+        end = address + size_bytes
+        word_count = ((end - aligned) + 3) // 4
+        words = self.read_words32(aligned, word_count)
+        raw = b"".join(struct.pack("<I", w) for w in words)
+        start_off = address - aligned
+        return raw[start_off : start_off + size_bytes]
+
+    def write_memory(self, address: int, data: bytes) -> None:
+        if len(data) == 4 and (address & 3) == 0:
+            val = struct.unpack("<I", data)[0]
+            if not self._use_mdw_fallback:
+                reply = self._exec_tcl(f"write_memory 0x{address:08x} 32 {{0x{val:08x}}}")
+                if "invalid command" in reply.lower():
+                    self._use_mdw_fallback = True
+                elif "error" in reply.lower():
+                    raise HardwareBridgeError(f"OpenOCD write_memory failed at 0x{address:08X}: {reply!r}")
+                else:
+                    return
+            reply = self._exec_tcl(f"mww 0x{address:08x} 0x{val:08x}")
+            if "error" in reply.lower():
+                raise HardwareBridgeError(f"OpenOCD mww failed at 0x{address:08X}: {reply!r}")
+            return
+        raise HardwareBridgeError("OpenOCD Tcl live write currently supports 32-bit aligned word writes.")
+
+    def read_core_registers(self) -> dict[str, int]:
+        # Live non-halting PC sample via DWT->PCSR; if halted, OpenOCD 'reg' provides sp/lr/pc
+        pcsr = 0
+        try:
+            pcsr = self.read_word32(DWT_PCSR_ADDR)
+        except HardwareBridgeError:
+            pass
+        regs: dict[str, int] = {"pc": pcsr, "sp": 0, "lr": 0}
+        reply = self._exec_tcl('capture "reg"')
+        for name in ("sp", "lr", "pc"):
+            m = re.search(rf"\b{name}\b[^:]*:\s*(0x[0-9a-fA-F]+)", reply, re.IGNORECASE)
+            if m:
+                regs[name] = int(m.group(1), 16) & 0xFFFFFFFF
+        return regs
+
+    def close(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+
+
 class MockHardwareAdapter(BaseHardwareAdapter):
     """Hardware-free simulated STM32F411RE Cortex-M4 target for testing and live demo."""
 
     mode: HwBridgeMode = "mock"
     simulated: bool = True
+    non_halting: bool = True
 
     def __init__(self) -> None:
         self.endpoint = "mock://stm32f411re"
-        self.target_info = "Mock STM32F411RE Cortex-M4 (Simulated SWD Target — No Physical Board)"
+        self.target_info = "Mock STM32F411RE Cortex-M4 (Simulated SWD/AHB-AP Target — No Physical Board)"
+        self._tick: int = 0
+        self._live_fault_active: bool = False
         # Word-aligned simulated register & SRAM store
         self._mem: dict[int, int] = {
             # GPIOA (0x40020000)
@@ -289,6 +443,14 @@ class MockHardwareAdapter(BaseHardwareAdapter):
             0x4000440C: 0x0000200C,  # CR1 (UE + TE + RE)
             # TIM2 (0x40000000)
             0x40000000: 0x00000001,  # CR1 (CEN=1)
+            0x40000024: 0x00001000,  # CNT
+            # CoreSight / SCB / NVIC
+            SCB_CPUID_ADDR: 0x410FC241,  # Cortex-M4 r0p1
+            DWT_PCSR_ADDR: 0x080001A4,
+            SCB_ICSR_ADDR: 0x00000000,
+            SCB_DHCSR_ADDR: 0x00000001,  # C_DEBUGEN=1, S_HALT=0 (running!)
+            NVIC_ISPR0_ADDR: 0x00000000,
+            NVIC_IABR0_ADDR: 0x00000000,
             # SCB Fault Status Registers (Simulated Precise BusFault on USART2 clock-off access)
             SCB_CFSR_ADDR: 0x00008200,   # BFSR.PRECISERR (bit 9) + BFSR.BFARVALID (bit 15)
             SCB_HFSR_ADDR: 0x40000000,   # HFSR.FORCED (bit 30)
@@ -311,6 +473,46 @@ class MockHardwareAdapter(BaseHardwareAdapter):
             "pc": 0x08000120,        # Halted inside HardFault_Handler
             "xpsr": 0x01000003,      # IPSR=3 (HardFault)
         }
+
+    def advance_live_tick(self) -> int:
+        """Advance realistic STM32F411RE runtime activity (PA5 blink, TIM2 counter, PCSR, Stack)."""
+        self._tick += 1
+        # Toggle Nucleo-F411RE LD2 (PA5, bit 5) every 5 ticks (~0.5s at 10Hz) & PA6 PWM pattern
+        if self._tick % 5 == 0:
+            odr = self._mem.get(0x40020014, 0) ^ 0x00000020
+            self._mem[0x40020014] = odr
+            self._mem[0x40020010] = odr
+        # Increment TIM2->CNT
+        self._mem[0x40000024] = (self._mem.get(0x40000024, 0) + 128) & 0xFFFFFFFF
+        # Cycle DWT->PCSR across realistic firmware code addresses
+        pcsr_cycle = (0x080001A4, 0x08000248, 0x08000310, 0x080004C0)
+        self._mem[DWT_PCSR_ADDR] = pcsr_cycle[(self._tick // 2) % len(pcsr_cycle)]
+        # Periodic SysTick (15) and TIM2 (IRQ 28 -> vector 44) activity
+        if self._tick % 7 == 0:
+            self._mem[SCB_ICSR_ADDR] = 15  # SysTick active
+            self._mem[NVIC_IABR0_ADDR] = 0
+            self._mem[NVIC_ISPR0_ADDR] = 1 << 28  # TIM2 pending
+        elif self._tick % 11 == 0:
+            self._mem[SCB_ICSR_ADDR] = 16 + 28  # TIM2 active
+            self._mem[NVIC_IABR0_ADDR] = 1 << 28
+            self._mem[NVIC_ISPR0_ADDR] = 0
+        else:
+            self._mem[SCB_ICSR_ADDR] = 0  # Thread mode main()
+            self._mem[NVIC_IABR0_ADDR] = 0
+            self._mem[NVIC_ISPR0_ADDR] = 0
+        # Smooth oscillating stack watermark (1.5 KB .. 5.5 KB on 128 KB STM32F411RE)
+        wave = 0.5 + 0.5 * math.sin(self._tick * 0.35)
+        return int(1536 + wave * 4096)
+
+    def set_live_fault(self, enabled: bool) -> None:
+        self._live_fault_active = enabled
+        if enabled:
+            self._mem[SCB_DHCSR_ADDR] = 0x00020001  # S_HALT = 1
+            self._mem[SCB_CFSR_ADDR] = 0x00008200   # PRECISERR + BFARVALID
+            self._mem[SCB_HFSR_ADDR] = 0x40000000   # FORCED
+            self._mem[SCB_BFAR_ADDR] = 0x4000440C
+        else:
+            self._mem[SCB_DHCSR_ADDR] = 0x00000001  # Running
 
     def read_memory(self, address: int, size_bytes: int) -> bytes:
         out = bytearray()
@@ -361,6 +563,12 @@ class HardwareBridgeManager:
             try:
                 if req.mode == "mock":
                     self._adapter = MockHardwareAdapter()
+                elif req.mode == "openocd_tcl":
+                    self._adapter = OpenOcdTclAdapter(
+                        host=req.host,
+                        port=req.port,
+                        timeout_sec=req.timeout_sec,
+                    )
                 else:
                     self._adapter = GdbRspAdapter(
                         host=req.host,
@@ -394,6 +602,7 @@ class HardwareBridgeManager:
             endpoint=self._adapter.endpoint,
             target_info=self._adapter.target_info,
             simulated=self._adapter.simulated,
+            non_halting=self._adapter.non_halting,
             last_error=None,
         )
 
@@ -490,6 +699,78 @@ class HardwareBridgeManager:
                 stacked_pc=f"0x{stacked_pc:08X}" if stacked_pc is not None else None,
                 stacked_lr=f"0x{stacked_lr:08X}" if stacked_lr is not None else None,
                 decoded=decoded,
+            )
+
+    def set_mock_live_fault(self, enabled: bool) -> None:
+        with self._lock:
+            if isinstance(self._adapter, MockHardwareAdapter):
+                self._adapter.set_live_fault(enabled)
+
+    def sample_live_telemetry(
+        self,
+        watch_addr_hex: str | None = None,
+        elf_bytes: bytes | None = None,
+    ) -> HwLiveTelemetryPacket:
+        """Read non-halting live telemetry frame (DWT->PCSR, SCB->ICSR, NVIC, CFSR, watch register)."""
+        watch_addr_int = parse_hex_u32(watch_addr_hex, "watch_addr") if watch_addr_hex else None
+        with self._lock:
+            adapter = self._require_adapter_locked()
+            stack_est: int | None = None
+            if isinstance(adapter, MockHardwareAdapter):
+                stack_est = adapter.advance_live_tick()
+
+            pcsr_val = adapter.read_word32(DWT_PCSR_ADDR)
+            icsr_val = adapter.read_word32(SCB_ICSR_ADDR)
+            dhcsr_val = adapter.read_word32(SCB_DHCSR_ADDR)
+            ispr0_val = adapter.read_word32(NVIC_ISPR0_ADDR)
+            iabr0_val = adapter.read_word32(NVIC_IABR0_ADDR)
+
+            if isinstance(adapter, MockHardwareAdapter) and not adapter._live_fault_active:
+                cfsr_val = 0
+                hfsr_val = 0
+                bfar_val = 0
+            else:
+                cfsr_val = adapter.read_word32(SCB_CFSR_ADDR)
+                hfsr_val = adapter.read_word32(SCB_HFSR_ADDR)
+                bfar_val = adapter.read_word32(SCB_BFAR_ADDR)
+
+            watch_val_int: int | None = None
+            watch_val_hex: str | None = None
+            watch_addr_norm: str | None = None
+            if watch_addr_int is not None:
+                watch_addr_norm = f"0x{watch_addr_int:08X}"
+                watch_val_int = adapter.read_word32(watch_addr_int)
+                watch_val_hex = f"0x{watch_val_int:08X}"
+
+            running_sym: str | None = None
+            if pcsr_val and pcsr_val != 0xFFFFFFFF and elf_bytes:
+                loc = _resolve_addr_in_elf(elf_bytes, pcsr_val)
+                running_sym = loc.display
+
+            active_irqs = [bit for bit in range(32) if (iabr0_val >> bit) & 1]
+            pending_irqs = [bit for bit in range(32) if (ispr0_val >> bit) & 1]
+
+            return HwLiveTelemetryPacket(
+                ts_ms=int(time.time() * 1000),
+                connected=True,
+                simulated=adapter.simulated,
+                non_halting=adapter.non_halting,
+                halted=bool((dhcsr_val >> 17) & 1),
+                pcsr=f"0x{pcsr_val:08X}",
+                running_symbol=running_sym,
+                vect_active=icsr_val & 0x1FF,
+                vect_pending=(icsr_val >> 12) & 0x1FF,
+                active_irqs=active_irqs,
+                pending_irqs=pending_irqs,
+                cfsr=f"0x{cfsr_val:08X}",
+                hfsr=f"0x{hfsr_val:08X}",
+                bfar=f"0x{bfar_val:08X}",
+                fault_detected=(cfsr_val != 0 or (hfsr_val & 0x40000002) != 0),
+                watch_addr=watch_addr_norm,
+                watch_value=watch_val_hex,
+                watch_value_int=watch_val_int,
+                stack_used_bytes_est=stack_est,
+                stack_limit_bytes=128 * 1024 if stack_est is not None else None,
             )
 
 

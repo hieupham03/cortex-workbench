@@ -131,11 +131,60 @@ html {
 }
 
 /* ========================================================================== */
-/* Nano Banana Photo-Backed Real Hardware Simulators                          */
+/* Blueprint Vector Hardware Schematics (All 4 Tabs — Pure Interactive SVG)   */
 /* ========================================================================== */
 .hw-stage {
-  background: #090b10;
+  background: #090d16;
 }
+
+.svg-schematic-frame {
+  position: relative;
+  width: 100%;
+  border-radius: 0.5rem;
+  overflow: hidden;
+  background-color: #090d16;
+  background-image: radial-gradient(rgba(51, 65, 85, 0.32) 1px, transparent 1px);
+  background-size: 16px 16px;
+  border: 1px solid #1e293b;
+}
+
+.svg-schematic-frame > svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.sch-mono { font-family: "JetBrains Mono", ui-monospace, monospace; user-select: none; }
+.sch-title { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; user-select: none; }
+.sch-sec { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 11px; font-weight: 700; user-select: none; }
+.sch-sub { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8px; letter-spacing: 0.04em; user-select: none; }
+.sch-rail { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8.5px; user-select: none; }
+.sch-bus { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8.5px; font-weight: 700; letter-spacing: 0.05em; user-select: none; }
+.sch-blk-title { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9px; font-weight: 700; letter-spacing: 0.04em; user-select: none; }
+.sch-blk-sub { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 7.5px; user-select: none; }
+
+.sch-trace { fill: none; stroke: #334155; stroke-width: 2; stroke-linejoin: miter; }
+.sch-carrier { fill: none; stroke-width: 1.5; stroke-dasharray: 4 6; stroke-opacity: 0.34; }
+.sch-packet { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 14 166; }
+
+@keyframes schFlowRight { from { stroke-dashoffset: 180; } to { stroke-dashoffset: 0; } }
+@keyframes schFlowLeft { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 180; } }
+@keyframes schLedPulse { 0%, 100% { opacity: 0.85; } 50% { opacity: 0.22; } }
+@keyframes schStackPulse { 0%, 100% { opacity: 0.95; } 50% { opacity: 0.3; } }
+@keyframes schPipeCycle { 0%, 100% { fill-opacity: 0.08; } 25% { fill-opacity: 0.32; } 50% { fill-opacity: 0.08; } }
+@keyframes schFaultPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+.sch-flow-fwd { animation: schFlowRight 2.4s linear infinite; }
+.sch-flow-fast { animation: schFlowRight 0.95s linear infinite; }
+.sch-flow-slow { animation: schFlowRight 3.0s linear infinite; animation-delay: -1.0s; }
+.sch-flow-amber { animation: schFlowRight 3.2s linear infinite; animation-delay: -0.5s; }
+.sch-flow-rev { animation: schFlowLeft 2.6s linear infinite; animation-delay: -0.8s; }
+.sch-led-halo { animation: schLedPulse 2.2s ease-in-out infinite; }
+.sch-stack-cue { animation: schStackPulse 2.0s ease-in-out infinite; }
+.sch-pipe-s1 { animation: schPipeCycle 2.4s ease-in-out infinite; animation-delay: 0s; }
+.sch-pipe-s2 { animation: schPipeCycle 2.4s ease-in-out infinite; animation-delay: 0.8s; }
+.sch-pipe-s3 { animation: schPipeCycle 2.4s ease-in-out infinite; animation-delay: 1.6s; }
+.sch-fault-pulse { animation: schFaultPulse 1.0s ease-in-out infinite; }
 
 .pcb-sim-frame {
   position: relative;
@@ -264,6 +313,223 @@ body:not(.learning-mode) .learn-only {
 .dropzone.drag-over {
   border-color: #38bdf8;
   background-color: rgba(56, 189, 248, 0.08);
+}
+
+/* ========================================================================== */
+/* Interactive Schematic Engine: Popovers, Fullscreen Lightbox, Zoom/Pan      */
+/* ========================================================================== */
+.svg-schematic-frame {
+  position: relative;
+}
+
+.sch-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(51, 65, 85, 0.7);
+  background: rgba(11, 15, 24, 0.92);
+}
+
+.sch-tb-btn {
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: #cbd5e1;
+  background: rgba(23, 27, 38, 0.85);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.sch-tb-btn:hover {
+  color: #f8fafc;
+  background: #1e293b;
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.sch-tb-btn.active {
+  color: #0b0e14;
+  background: #38bdf8;
+  border-color: #38bdf8;
+}
+
+.sch-tb-expand {
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.sch-tb-expand:hover {
+  color: #0b0e14;
+  background: #38bdf8;
+}
+
+.sch-pan-cursor svg {
+  cursor: grab;
+}
+
+.sch-panning svg {
+  cursor: grabbing !important;
+}
+
+/* Smart Floating Popover */
+/* Keep Learning Modal & Disassembly Modal above Fullscreen Lightbox (z-80) */
+#learn-modal,
+#disasm-modal {
+  z-index: 98 !important;
+}
+
+.sch-popover {
+  position: fixed;
+  z-index: 95;
+  width: min(330px, calc(100vw - 24px));
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: rgba(15, 20, 30, 0.97);
+  border: 1px solid #334155;
+  border-top: 3px solid #38bdf8;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+
+.sch-popover.is-pinned {
+  pointer-events: auto;
+}
+
+/* Cross-Highlight States */
+.sch-hl-dim {
+  opacity: 0.36;
+  transition: opacity 150ms ease;
+}
+
+.sch-hl-active {
+  opacity: 1 !important;
+  filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.55));
+  transition: opacity 150ms ease, filter 150ms ease;
+}
+
+.sch-row-hl {
+  background-color: rgba(56, 189, 248, 0.16) !important;
+  outline: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+/* Fullscreen Lightbox Modal */
+.sch-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+
+.sch-lightbox.hidden {
+  display: none;
+}
+
+.sch-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 7, 12, 0.88);
+  backdrop-filter: blur(8px);
+}
+
+.sch-lightbox-panel {
+  position: relative;
+  z-index: 1;
+  width: min(96vw, 1600px);
+  height: 92vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  background: #0b0e14;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.8);
+  overflow: hidden;
+}
+
+.sch-lightbox-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: #111622;
+  border-bottom: 1px solid #22283a;
+}
+
+.sch-lightbox-host {
+  flex: 1;
+  overflow: auto;
+  padding: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.svg-schematic-frame.is-fullscreen {
+  width: 100% !important;
+  max-width: none !important;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.svg-schematic-frame.is-fullscreen > svg {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  max-height: calc(92vh - 110px);
+}
+
+/* Interactive Drag Handles & Drop Targets */
+[data-drag-handle] {
+  cursor: ns-resize;
+}
+
+.ld-block-draggable {
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.ld-block-draggable:active {
+  cursor: grabbing;
+}
+
+.ld-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+  z-index: 15;
+  transition: background-color 120ms ease;
+}
+
+.ld-resize-handle:hover {
+  background-color: rgba(248, 250, 252, 0.35);
+}
+
+.vec-drop-active {
+  filter: drop-shadow(0 0 12px rgba(45, 212, 191, 0.9));
+}
+
+.seq-chip-draggable {
+  cursor: grab;
+  user-select: none;
+}
+
+.seq-chip-draggable.drag-over-chip {
+  outline: 2px solid #38bdf8;
+  background-color: rgba(56, 189, 248, 0.18);
 }
 
 /* Clean Dark Scrollbars */
