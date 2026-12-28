@@ -1,0 +1,258 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Synthetic CMSIS-SVD fixture modeled after STM32F411RE for local testing & UI demos -->
+<device schemaVersion="1.1" xmlns:xs="http://www.w3.org/2001/XMLSchema-instance">
+  <name>STM32F411_SYNTHETIC</name>
+  <version>1.0</version>
+  <description>Synthetic ARM Cortex-M4 STM32F411 CMSIS-SVD fixture for Cortex Workbench</description>
+  <addressUnitBits>8</addressUnitBits>
+  <width>32</width>
+  <size>32</size>
+  <access>read-write</access>
+  <resetValue>0x00000000</resetValue>
+  <resetMask>0xFFFFFFFF</resetMask>
+  <peripherals>
+    <peripheral>
+      <name>GPIOA</name>
+      <description>General-purpose I/Os (Port A)</description>
+      <groupName>GPIO</groupName>
+      <baseAddress>0x40020000</baseAddress>
+      <registers>
+        <register>
+          <name>MODER</name>
+          <description>GPIO port mode register</description>
+          <addressOffset>0x00</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0xA8000000</resetValue>
+          <fields>
+            <field>
+              <name>MODER15</name>
+              <description>Port A pin 15 mode (JTDI default AF)</description>
+              <bitOffset>30</bitOffset>
+              <bitWidth>2</bitWidth>
+              <enumeratedValues>
+                <name>GPIO_MODE_ENUM</name>
+                <enumeratedValue><name>Input</name><description>Input (reset state)</description><value>0</value></enumeratedValue>
+                <enumeratedValue><name>Output</name><description>General purpose output mode</description><value>1</value></enumeratedValue>
+                <enumeratedValue><name>Alternate</name><description>Alternate function mode</description><value>2</value></enumeratedValue>
+                <enumeratedValue><name>Analog</name><description>Analog mode</description><value>3</value></enumeratedValue>
+              </enumeratedValues>
+            </field>
+            <field>
+              <name>MODER14</name>
+              <description>Port A pin 14 mode (SWCLK)</description>
+              <bitOffset>28</bitOffset>
+              <bitWidth>2</bitWidth>
+              <enumeratedValues derivedFrom="GPIO_MODE_ENUM" />
+            </field>
+            <field>
+              <name>MODER13</name>
+              <description>Port A pin 13 mode (SWDIO)</description>
+              <bitOffset>26</bitOffset>
+              <bitWidth>2</bitWidth>
+              <enumeratedValues derivedFrom="GPIO_MODE_ENUM" />
+            </field>
+            <field>
+              <name>MODER5</name>
+              <description>Port x configuration bits (y = 5, Nucleo LD2 LED)</description>
+              <bitOffset>10</bitOffset>
+              <bitWidth>2</bitWidth>
+              <enumeratedValues derivedFrom="GPIO_MODE_ENUM" />
+            </field>
+            <field>
+              <name>MODER3</name>
+              <description>Port x configuration bits (y = 3, USART2_RX)</description>
+              <bitRange>[7:6]</bitRange>
+              <enumeratedValues derivedFrom="GPIO_MODE_ENUM" />
+            </field>
+            <field>
+              <name>MODER2</name>
+              <description>Port x configuration bits (y = 2, USART2_TX)</description>
+              <lsb>4</lsb>
+              <msb>5</msb>
+              <enumeratedValues derivedFrom="GPIO_MODE_ENUM" />
+            </field>
+            <field>
+              <name>MODER0</name>
+              <description>Port x configuration bits (y = 0)</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>2</bitWidth>
+              <enumeratedValues derivedFrom="GPIO_MODE_ENUM" />
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>OSPEEDR</name>
+          <description>GPIO port output speed register</description>
+          <addressOffset>0x08</addressOffset>
+          <size>32</size>
+          <resetValue>0x0C000000</resetValue>
+          <fields>
+            <field>
+              <name>OSPEEDR5</name>
+              <description>Output speed for pin 5</description>
+              <bitOffset>10</bitOffset>
+              <bitWidth>2</bitWidth>
+              <enumeratedValues>
+                <enumeratedValue><name>LowSpeed</name><description>Low speed</description><value>#00</value></enumeratedValue>
+                <enumeratedValue><name>MediumSpeed</name><description>Medium speed</description><value>#01</value></enumeratedValue>
+                <enumeratedValue><name>FastSpeed</name><description>Fast speed</description><value>#10</value></enumeratedValue>
+                <enumeratedValue><name>HighSpeed</name><description>High speed</description><value>#11</value></enumeratedValue>
+              </enumeratedValues>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>IDR</name>
+          <description>GPIO port input data register</description>
+          <addressOffset>0x10</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x00000000</resetValue>
+          <fields>
+            <field><name>IDR5</name><description>Port input data bit 5</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+            <field><name>IDR0</name><description>Port input data bit 0</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+          </fields>
+        </register>
+        <register>
+          <name>ODR</name>
+          <description>GPIO port output data register</description>
+          <addressOffset>0x14</addressOffset>
+          <size>32</size>
+          <resetValue>0x00000000</resetValue>
+          <fields>
+            <field><name>ODR5</name><description>Port output data bit 5 (LED)</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODR0</name><description>Port output data bit 0</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+
+    <!-- Derived peripheral: inherits all registers from GPIOA, overrides baseAddress -->
+    <peripheral derivedFrom="GPIOA">
+      <name>GPIOB</name>
+      <description>General-purpose I/Os (Port B)</description>
+      <baseAddress>0x40020400</baseAddress>
+    </peripheral>
+
+    <!-- Chained derivation: GPIOC -> GPIOB -> GPIOA -->
+    <peripheral derivedFrom="GPIOB">
+      <name>GPIOC</name>
+      <description>General-purpose I/Os (Port C)</description>
+      <baseAddress>0x40020800</baseAddress>
+    </peripheral>
+
+    <peripheral>
+      <name>RCC</name>
+      <description>Reset and clock control</description>
+      <groupName>RCC</groupName>
+      <baseAddress>0x40023800</baseAddress>
+      <interrupt>
+        <name>RCC</name>
+        <description>RCC global interrupt</description>
+        <value>5</value>
+      </interrupt>
+      <registers>
+        <register>
+          <name>AHB1ENR</name>
+          <description>AHB1 peripheral clock enable register</description>
+          <addressOffset>0x30</addressOffset>
+          <resetValue>0x00000000</resetValue>
+          <fields>
+            <field><name>DMA1EN</name><description>DMA1 clock enable</description><bitOffset>21</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>GPIOCEN</name><description>IO port C clock enable</description><bitOffset>2</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>GPIOBEN</name><description>IO port B clock enable</description><bitOffset>1</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>GPIOAEN</name><description>IO port A clock enable</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+
+    <peripheral>
+      <name>USART2</name>
+      <description>Universal synchronous asynchronous receiver transmitter 2</description>
+      <groupName>USART</groupName>
+      <baseAddress>0x40004400</baseAddress>
+      <interrupt>
+        <name>USART2</name>
+        <description>USART2 global interrupt</description>
+        <value>38</value>
+      </interrupt>
+      <registers>
+        <register>
+          <name>SR</name>
+          <description>Status register</description>
+          <addressOffset>0x00</addressOffset>
+          <resetValue>0x000000C0</resetValue>
+          <fields>
+            <field><name>TXE</name><description>Transmit data register empty</description><bitOffset>7</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+            <field><name>TC</name><description>Transmission complete</description><bitOffset>6</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>RXNE</name><description>Read data register not empty</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>CR1</name>
+          <description>Control register 1</description>
+          <addressOffset>0x0C</addressOffset>
+          <resetValue>0x00000000</resetValue>
+          <fields>
+            <field>
+              <name>OVER8</name>
+              <description>Oversampling mode</description>
+              <bitOffset>15</bitOffset>
+              <bitWidth>1</bitWidth>
+              <enumeratedValues>
+                <enumeratedValue><name>Oversampling16</name><description>Oversampling by 16</description><value>0</value></enumeratedValue>
+                <enumeratedValue><name>Oversampling8</name><description>Oversampling by 8</description><value>1</value></enumeratedValue>
+              </enumeratedValues>
+            </field>
+            <field><name>UE</name><description>USART enable</description><bitOffset>13</bitOffset><bitWidth>1</bitWidth></field>
+            <field>
+              <name>M</name>
+              <description>Word length</description>
+              <bitOffset>12</bitOffset>
+              <bitWidth>1</bitWidth>
+              <enumeratedValues>
+                <enumeratedValue><name>Bits8</name><description>1 Start bit, 8 Data bits</description><value>0</value></enumeratedValue>
+                <enumeratedValue><name>Bits9</name><description>1 Start bit, 9 Data bits</description><value>1</value></enumeratedValue>
+              </enumeratedValues>
+            </field>
+            <field><name>RXNEIE</name><description>RXNE interrupt enable</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>TE</name><description>Transmitter enable</description><bitOffset>3</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>RE</name><description>Receiver enable</description><bitOffset>2</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+
+    <peripheral>
+      <name>TIM2</name>
+      <description>General purpose timer 2</description>
+      <groupName>TIM</groupName>
+      <baseAddress>0x40000000</baseAddress>
+      <interrupt>
+        <name>TIM2</name>
+        <description>TIM2 global interrupt</description>
+        <value>28</value>
+      </interrupt>
+      <registers>
+        <register>
+          <name>CR1</name>
+          <description>TIM2 control register 1</description>
+          <addressOffset>0x00</addressOffset>
+          <resetValue>0x00000000</resetValue>
+          <fields>
+            <field><name>ARPE</name><description>Auto-reload preload enable</description><bitOffset>7</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>DIR</name><description>Counting direction</description><bitOffset>4</bitOffset><bitWidth>1</bitWidth>
+              <enumeratedValues>
+                <enumeratedValue><name>Up</name><description>Counter used as upcounter</description><value>0</value></enumeratedValue>
+                <enumeratedValue><name>Down</name><description>Counter used as downcounter</description><value>1</value></enumeratedValue>
+              </enumeratedValues>
+            </field>
+            <field><name>CEN</name><description>Counter enable</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>

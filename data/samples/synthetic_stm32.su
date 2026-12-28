@@ -1,0 +1,11 @@
+# Synthetic GCC -fstack-usage (.su) sample for STM32F411 motor control firmware
+Core/Src/control_loop.c:88:6:App_ControlLoop	640	static
+Core/Src/telemetry.c:142:6:Telemetry_FormatPacket	1280	dynamic
+Core/Src/spi_driver.c:54:18:HAL_SPI_TransmitReceive	384	static
+Core/Src/pid.c:31:7:PID_Compute	192	static
+Core/Src/uart.c:19:6:UART2_Init	96	static
+Core/Src/stm32f4xx_it.c:112:6:USART2_IRQHandler	64	static
+Core/Src/stm32f4xx_it.c:94:6:TIM2_IRQHandler	48	static
+Core/Src/stm32f4xx_it.c:62:6:SysTick_Handler	16	static
+Core/Src/main.c:45:5:main	128	static
+Core/Src/system_stm32f4xx.c:175:6:SystemClock_Config	80	static

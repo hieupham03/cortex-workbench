@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cortex-workbench"
+version = "3.0.0"
+description = "Local-first ARM Cortex-M Firmware Workbench: ELF Map, Stack/Disasm, Linker Mapper, SVD Builder, Vector Auditor, HardFault Decoder, Live GDB RSP Hardware Bridge & CI Quality Gate."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pyelftools>=0.31",
+    "pydantic>=2.9.0",
+    "python-multipart>=0.0.12",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "httpx>=0.27.0",
+]
+
+[project.scripts]
+cortex-wb = "app.cli:main"
+cortex-workbench = "app.launcher:main"
+
+[tool.setuptools.packages.find]
+include = ["app*"]

@@ -1,0 +1,44 @@
+{
+  "targets": [
+    {
+      "id": "stm32f411re",
+      "name": "STM32F411RE (Cortex-M4)",
+      "flash_base": "0x08000000",
+      "flash_size_bytes": 524288,
+      "sram_base": "0x20000000",
+      "sram_size_bytes": 131072
+    },
+    {
+      "id": "stm32l151cb",
+      "name": "STM32L151CB (Cortex-M3)",
+      "flash_base": "0x08000000",
+      "flash_size_bytes": 131072,
+      "sram_base": "0x20000000",
+      "sram_size_bytes": 16384
+    },
+    {
+      "id": "stm32f103c8",
+      "name": "STM32F103C8 (Cortex-M3)",
+      "flash_base": "0x08000000",
+      "flash_size_bytes": 65536,
+      "sram_base": "0x20000000",
+      "sram_size_bytes": 20480
+    },
+    {
+      "id": "stm32g431rb",
+      "name": "STM32G431RB (Cortex-M4)",
+      "flash_base": "0x08000000",
+      "flash_size_bytes": 131072,
+      "sram_base": "0x20000000",
+      "sram_size_bytes": 32768
+    },
+    {
+      "id": "custom",
+      "name": "Custom Cortex-M Target",
+      "flash_base": "0x08000000",
+      "flash_size_bytes": 262144,
+      "sram_base": "0x20000000",
+      "sram_size_bytes": 65536
+    }
+  ]
+}

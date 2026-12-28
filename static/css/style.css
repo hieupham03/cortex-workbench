@@ -1,0 +1,302 @@
+/* ARM Cortex-M Firmware Workbench — Engineering Dark Styles */
+
+:root {
+  --header-offset: 108px;
+}
+
+html {
+  scroll-padding-top: var(--header-offset);
+  color-scheme: dark;
+}
+
+/* Workbench Primary Tabs */
+.workbench-tab {
+  color: #94a3b8;
+  border-bottom-color: transparent;
+}
+
+.workbench-tab:hover {
+  color: #e2e8f0;
+  border-bottom-color: #334155;
+}
+
+.workbench-tab.active {
+  color: #38bdf8;
+  border-bottom-color: #38bdf8;
+}
+
+/* Segmented Sub-mode Buttons */
+.submode-btn {
+  color: #94a3b8;
+}
+
+.submode-btn:hover {
+  color: #e2e8f0;
+}
+
+.submode-btn.active {
+  background-color: #1e2638;
+  color: #f8fafc;
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+
+/* Filter Pill Buttons (Treemap / Inspector / Diff / SVD / Vector) */
+.treemap-filter-btn,
+.inspector-tab,
+.diff-status-btn,
+.svd-cmode-btn,
+.vec-filter-btn {
+  color: #94a3b8;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.treemap-filter-btn:hover,
+.inspector-tab:hover,
+.diff-status-btn:hover,
+.svd-cmode-btn:hover,
+.vec-filter-btn:hover {
+  color: #f1f5f9;
+}
+
+.treemap-filter-btn.active,
+.inspector-tab.active,
+.diff-status-btn.active,
+.svd-cmode-btn.active,
+.vec-filter-btn.active {
+  background-color: #263147;
+  color: #f8fafc;
+}
+
+/* 32-Bit Interactive Register Bit Cells */
+.bit-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 36px;
+  height: 62px;
+  padding: 4px 2px;
+  border-radius: 5px;
+  border: 1px solid #22283a;
+  background-color: #111520;
+  transition: transform 100ms ease, border-color 120ms ease, background-color 120ms ease;
+  cursor: pointer;
+}
+
+.bit-cell:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: #38bdf8;
+  background-color: #192133;
+}
+
+.bit-cell:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.bit-cell.bit-reserved {
+  background: repeating-linear-gradient(
+    -45deg,
+    #0d1017,
+    #0d1017 4px,
+    #131722 4px,
+    #131722 8px
+  );
+  border-color: #1b2030;
+}
+
+.bit-cell.bit-is-one {
+  background-color: #142235;
+}
+
+.bit-cell.bit-modified {
+  border-color: #f59e0b !important;
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.45);
+}
+
+.bit-cell.bit-field-hover {
+  border-color: #38bdf8 !important;
+  background-color: #1b283f;
+}
+
+.field-row-highlight {
+  background-color: rgba(56, 189, 248, 0.1) !important;
+}
+
+.svd-nav-item.active {
+  background-color: rgba(20, 184, 166, 0.14);
+  border-left: 2px solid #2dd4bf;
+  color: #f8fafc;
+}
+
+/* ========================================================================== */
+/* Nano Banana Photo-Backed Real Hardware Simulators                          */
+/* ========================================================================== */
+.hw-stage {
+  background: #090b10;
+}
+
+.pcb-sim-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 0.5rem;
+  overflow: hidden;
+  background-color: #090b10;
+  border: 1px solid #1e2433;
+}
+
+.pcb-sim-photo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  user-select: none;
+  pointer-events: none;
+}
+
+.pcb-sim-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+@keyframes busFlow {
+  from {
+    stroke-dashoffset: 64;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes pulseRing {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes alertBeacon {
+  0%, 100% {
+    opacity: 1;
+    filter: drop-shadow(0 0 8px rgba(244, 63, 94, 0.85));
+  }
+  50% {
+    opacity: 0.35;
+    filter: drop-shadow(0 0 18px rgba(244, 63, 94, 1));
+  }
+}
+
+@keyframes ledBreath {
+  0%, 100% {
+    opacity: 0.88;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.anim-bus-flow {
+  stroke-dasharray: 14 18;
+  animation: busFlow 1.2s linear infinite;
+}
+
+.anim-bus-amber {
+  stroke-dasharray: 12 14;
+  animation: busFlow 0.8s linear infinite;
+}
+
+.anim-core-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pulseRing 2.2s ease-in-out infinite;
+}
+
+.anim-alert-beacon {
+  animation: alertBeacon 0.95s ease-in-out infinite;
+}
+
+.anim-led-glow {
+  animation: ledBreath 1.8s ease-in-out infinite;
+}
+
+.sim-die-rect {
+  transition: height 450ms cubic-bezier(0.22, 1, 0.36, 1), y 450ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Learning Mode Visibility Controls */
+body:not(.learning-mode) .learn-only {
+  display: none !important;
+}
+
+.learn-tip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #34d399;
+  background-color: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  transition: background-color 140ms ease, transform 140ms ease;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.learn-tip-btn:hover {
+  background-color: rgba(16, 185, 129, 0.28);
+  transform: scale(1.08);
+}
+
+/* Drag-and-Drop Active Feedback */
+.dropzone.drag-over {
+  border-color: #38bdf8;
+  background-color: rgba(56, 189, 248, 0.08);
+}
+
+/* Clean Dark Scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0d1017;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #252d40;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #36415c;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
