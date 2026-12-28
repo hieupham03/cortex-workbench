@@ -114,3 +114,70 @@ class HwLiveTelemetryPacket(BaseModel):
     stack_used_bytes_est: int | None = None
     stack_limit_bytes: int | None = None
 
+
+class HwProbeCandidate(BaseModel):
+    """Detected hardware debug probe (USB device or already-running debug server)."""
+
+    id: str
+    label: str
+    probe_type: Literal["stlink", "jlink", "cmsis_dap", "xds110", "openocd_running", "gdb_running"]
+    vid_pid: str | None = None
+    serial: str | None = None
+    interface_cfg: str | None = None
+    target_cfg: str = "target/stm32f4x.cfg"
+    already_running: bool = False
+    host: str = "127.0.0.1"
+    port: int = 6666
+    mode: HwBridgeMode = "openocd_tcl"
+    recommended: bool = False
+    detail: str = ""
+
+
+class HwManagedDaemonInfo(BaseModel):
+    """Status of the background OpenOCD process managed by Cortex Workbench."""
+
+    running: bool = False
+    pid: int | None = None
+    binary: str | None = None
+    host: str | None = None
+    tcl_port: int | None = None
+    gdb_port: int | None = None
+    interface_cfg: str | None = None
+    target_cfg: str | None = None
+    recent_logs: list[str] = Field(default_factory=list)
+
+
+class HwProbeScanResponse(BaseModel):
+    """Result of auto-scanning running debug servers, OpenOCD binaries, and USB probes."""
+
+    environment: Literal["windows", "wsl2", "linux", "macos"]
+    openocd_path: str | None = None
+    pyocd_path: str | None = None
+    target_cfg: str = "target/stm32f4x.cfg"
+    managed: HwManagedDaemonInfo
+    probes: list[HwProbeCandidate] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class HwAutoConnectRequest(BaseModel):
+    """1-Click Auto-Detect & Connect request (starts OpenOCD silently if needed)."""
+
+    target_id: str | None = None
+    probe_id: str | None = None
+    openocd_path: str | None = None
+    interface_cfg: str | None = None
+    target_cfg: str | None = None
+    prefer_existing: bool = True
+    force_restart: bool = False
+
+
+class HwAutoConnectResponse(BaseModel):
+    """Result of 1-Click Auto-Detect & Connect."""
+
+    status: HwStatusResponse
+    action_taken: Literal["reused_running_server", "reused_managed_openocd", "launched_openocd"]
+    probe_used: str
+    managed: HwManagedDaemonInfo
+    openocd_path: str | None = None
+    message: str
+

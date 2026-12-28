@@ -42,6 +42,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller pytest httpx
 
+      - name: Install native desktop window backend (Windows WebView2)
+        if: runner.os == 'Windows'
+        run: |
+          pip install "pywebview>=5.3.0"
+
       - name: Verify unit tests before packaging
         run: pytest -q
 
@@ -52,6 +57,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          if (-not (Test-Path "dist/CortexWorkbench/_internal/webview")) {
+            throw "pywebview was not bundled into Windows Desktop App!"
+          }
           $proc = Start-Process -FilePath "dist/CortexWorkbench/CortexWorkbench.exe" -ArgumentList "--port","8191","--no-browser" -PassThru
           try {
             $ok = $false
@@ -64,7 +72,7 @@ jobs:
               }
             }
             if (-not $ok) { throw "Frozen Windows .exe failed health check" }
-            Write-Host "Windows .exe smoke test PASSED"
+            Write-Host "Windows Native Desktop .exe smoke test PASSED"
           } finally {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }

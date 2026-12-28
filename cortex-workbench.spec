@@ -1,8 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller specification for ARM Cortex-M Firmware Workbench (onedir portable bundle)."""
+"""PyInstaller specification for ARM Cortex-M Firmware Workbench (Native Desktop App bundle)."""
 
-from PyInstaller.utils.hooks import collect_submodules
+import importlib.util
+import sys
+from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+IS_WINDOWS = sys.platform == "win32"
+
+extra_datas = [
+    ("static", "static"),
+    ("data", "data"),
+]
+extra_binaries = []
 hidden_imports = [
     "uvicorn.logging",
     "uvicorn.loops",
@@ -24,14 +35,30 @@ hidden_imports = [
     *collect_submodules("app"),
 ]
 
+# Bundle pywebview + WebView2 / pythonnet native desktop window dependencies when installed
+if importlib.util.find_spec("webview") is not None:
+    for pkg in ("webview", "pythonnet", "clr_loader"):
+        if importlib.util.find_spec(pkg) is not None:
+            d, b, h = collect_all(pkg)
+            extra_datas.extend(d)
+            extra_binaries.extend(b)
+            hidden_imports.extend(h)
+    if IS_WINDOWS:
+        hidden_imports.extend([
+            "clr",
+            "clr_loader",
+            "pythonnet",
+            "webview.platforms.edgechromium",
+            "webview.platforms.winforms",
+        ])
+
+icon_file = "static/icon.ico" if (IS_WINDOWS and Path("static/icon.ico").is_file()) else None
+
 a = Analysis(
     ["app/launcher.py"],
     pathex=["."],
-    binaries=[],
-    datas=[
-        ("static", "static"),
-        ("data", "data"),
-    ],
+    binaries=extra_binaries,
+    datas=extra_datas,
     hiddenimports=hidden_imports,
     hookspath=[],
     hooksconfig={},
@@ -52,7 +79,8 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=True,
+    console=(not IS_WINDOWS),
+    icon=icon_file,
 )
 
 coll = COLLECT(

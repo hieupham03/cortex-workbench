@@ -4,6 +4,7 @@ __pycache__/
 venv/
 .pytest_cache/
 .tmp_cache/
+probe_config.json
 *.egg-info/
 build/
 dist/

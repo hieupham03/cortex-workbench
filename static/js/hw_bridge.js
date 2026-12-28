@@ -187,10 +187,178 @@ function setHwModalError(msg) {
 export function openHwModal() {
   setHwModalError('');
   document.getElementById('hw-modal')?.classList.remove('hidden');
+  scanHwProbes();
 }
 
 export function closeHwModal() {
   document.getElementById('hw-modal')?.classList.add('hidden');
+}
+
+function renderManagedDaemonInfo(managed) {
+  const stopBtn = document.getElementById('btn-hw-stop-managed');
+  const logWrap = document.getElementById('hw-managed-log-wrap');
+  const logPre = document.getElementById('hw-managed-log');
+  if (stopBtn) {
+    stopBtn.disabled = !managed?.running;
+    stopBtn.textContent = managed?.running ? `■ Stop OpenOCD (PID ${managed.pid})` : '■ Stop Daemon';
+  }
+  if (logWrap && logPre) {
+    const lines = managed?.recent_logs || [];
+    if (lines.length > 0) {
+      logWrap.classList.remove('hidden');
+      logPre.textContent = lines.join('\n');
+    } else {
+      logWrap.classList.add('hidden');
+      logPre.textContent = '';
+    }
+  }
+}
+
+export async function scanHwProbes() {
+  const listEl = document.getElementById('hw-probe-list');
+  const pathInput = document.getElementById('hw-openocd-path');
+  if (listEl) {
+    listEl.innerHTML = '<div class="text-cyan-300 text-[11px] animate-pulse">Đang quét USB probes (ST-Link / J-Link / CMSIS-DAP) &amp; OpenOCD...</div>';
+  }
+  const params = new URLSearchParams();
+  if (appState.currentTargetId) params.set('target_id', appState.currentTargetId);
+  const customBin = pathInput?.value?.trim();
+  if (customBin) params.set('openocd_path', customBin);
+
+  try {
+    const res = await fetch(`/api/v1/hw/probes?${params.toString()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+
+    if (pathInput && !pathInput.value.trim() && data.openocd_path) {
+      pathInput.value = data.openocd_path;
+    }
+    renderManagedDaemonInfo(data.managed);
+
+    if (!listEl) return data;
+    const rows = [];
+    if (data.probes && data.probes.length > 0) {
+      for (const p of data.probes) {
+        const badge = p.already_running
+          ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px]">RUNNING</span>'
+          : '<span class="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[10px]">USB DETECTED</span>';
+        rows.push(`
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#0B0E14] border border-hairline px-3 py-2">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                ${badge}
+                <span class="text-slate-100 font-semibold">${escapeHtml(p.label)}</span>
+                ${p.vid_pid ? `<span class="text-slate-500 text-[10px]">[${escapeHtml(p.vid_pid)}]</span>` : ''}
+              </div>
+              <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml(p.detail || `${p.interface_cfg || ''} · ${p.target_cfg}`)}</div>
+            </div>
+            <button type="button" data-hw-auto-probe="${escapeHtml(p.id)}" class="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] shrink-0">
+              Connect
+            </button>
+          </div>
+        `);
+      }
+    } else {
+      rows.push('<div class="rounded-lg bg-[#0B0E14] border border-hairline px-3 py-2 text-[11px] text-amber-300">Chưa phát hiện mạch nạp USB (ST-Link / J-Link / CMSIS-DAP) hoặc OpenOCD nào đang chạy.</div>');
+    }
+
+    if (data.notes && data.notes.length > 0) {
+      rows.push(`<div class="text-[10px] text-slate-400 space-y-0.5">${data.notes.map((n) => `<div>• ${escapeHtml(n)}</div>`).join('')}</div>`);
+    }
+    listEl.innerHTML = rows.join('');
+
+    listEl.querySelectorAll('[data-hw-auto-probe]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        autoConnectHw({ probeId: btn.dataset.hwAutoProbe });
+      });
+    });
+    return data;
+  } catch (err) {
+    if (listEl) {
+      listEl.innerHTML = `<div class="text-rose-300 text-[11px]">Lỗi quét probe: ${escapeHtml(err.message)}</div>`;
+    }
+    return null;
+  }
+}
+
+export async function autoConnectHw({ probeId = null, forceRestart = false } = {}) {
+  setHwModalError('');
+  const headerBtn = document.getElementById('btn-hw-auto-connect');
+  const modalBtn = document.getElementById('btn-hw-modal-auto');
+  const pathInput = document.getElementById('hw-openocd-path');
+
+  const prevHeader = headerBtn?.textContent;
+  const prevModal = modalBtn?.textContent;
+  if (headerBtn) {
+    headerBtn.disabled = true;
+    headerBtn.textContent = '⏳ Connecting...';
+  }
+  if (modalBtn) {
+    modalBtn.disabled = true;
+    modalBtn.textContent = '⏳ Starting OpenOCD...';
+  }
+
+  try {
+    const res = await fetch('/api/v1/hw/auto-connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        target_id: appState.currentTargetId || 'stm32f411re',
+        probe_id: probeId,
+        openocd_path: pathInput?.value?.trim() || null,
+        prefer_existing: !forceRestart,
+        force_restart: forceRestart,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      openHwModal();
+      setHwModalError(data.detail || `Auto-Connect thất bại (HTTP ${res.status})`);
+      throw new Error(data.detail || 'Auto-Connect failed');
+    }
+
+    renderHwStatus(data.status);
+    renderManagedDaemonInfo(data.managed);
+    if (pathInput && data.openocd_path) pathInput.value = data.openocd_path;
+
+    const banner = document.getElementById('hw-modal-status-banner');
+    if (banner && data.message) {
+      banner.innerHTML = `<strong>CONNECTED · NON-HALTING LIVE</strong> · ${escapeHtml(data.message)}`;
+    }
+
+    // Automatically kick off Realtime 10 Hz stream & hydrate firmware if workspace is empty
+    if (data.status?.non_halting && !liveActive) {
+      startLiveStream();
+    }
+    window.dispatchEvent(new CustomEvent('workbench:hw-ready-connected', { detail: data.status }));
+    return data;
+  } catch (err) {
+    console.warn('Auto-connect failed:', err);
+    return null;
+  } finally {
+    if (headerBtn) {
+      headerBtn.disabled = false;
+      headerBtn.textContent = prevHeader || '🔌 Auto-Connect';
+    }
+    if (modalBtn) {
+      modalBtn.disabled = false;
+      modalBtn.textContent = prevModal || '⚡ Auto-Detect & Connect';
+    }
+  }
+}
+
+export async function stopManagedOpenOcd() {
+  stopLiveStream();
+  setHwModalError('');
+  try {
+    const res = await fetch('/api/v1/hw/stop-managed', { method: 'POST' });
+    const managed = await res.json();
+    renderManagedDaemonInfo(managed);
+    await refreshHwStatus();
+    await scanHwProbes();
+  } catch (err) {
+    setHwModalError(`Không thể dừng OpenOCD ngầm: ${err.message}`);
+  }
 }
 
 export async function refreshHwStatus() {
@@ -280,6 +448,10 @@ export async function hwPullCrashDump(elfId = null) {
 
 export function initHwBridge() {
   document.getElementById('btn-hw-bridge')?.addEventListener('click', openHwModal);
+  document.getElementById('btn-hw-auto-connect')?.addEventListener('click', () => autoConnectHw());
+  document.getElementById('btn-hw-modal-auto')?.addEventListener('click', () => autoConnectHw());
+  document.getElementById('btn-hw-scan-probes')?.addEventListener('click', () => scanHwProbes());
+  document.getElementById('btn-hw-stop-managed')?.addEventListener('click', () => stopManagedOpenOcd());
   document.getElementById('btn-close-hw-modal')?.addEventListener('click', closeHwModal);
   document.getElementById('hw-modal-backdrop')?.addEventListener('click', closeHwModal);
 

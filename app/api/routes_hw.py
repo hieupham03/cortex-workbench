@@ -8,11 +8,16 @@ from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconn
 
 from app.config import get_cached_file
 from app.core.hw_bridge import HardwareBridgeError, hw_manager
+from app.core.probe_manager import probe_manager
 from app.schemas.hw import (
+    HwAutoConnectRequest,
+    HwAutoConnectResponse,
     HwConnectRequest,
     HwCrashPullRequest,
     HwCrashPullResponse,
     HwLiveTelemetryPacket,
+    HwManagedDaemonInfo,
+    HwProbeScanResponse,
     HwReadMemRequest,
     HwReadMemResponse,
     HwStatusResponse,
@@ -27,6 +32,31 @@ router = APIRouter(prefix="/hw", tags=["hardware-bridge"])
 def hw_status() -> HwStatusResponse:
     """Return current Hardware Bridge connection state."""
     return hw_manager.status()
+
+
+@router.get("/probes", response_model=HwProbeScanResponse)
+def hw_scan_probes(
+    target_id: str | None = Query(default=None),
+    openocd_path: str | None = Query(default=None),
+) -> HwProbeScanResponse:
+    """Auto-scan USB debug probes (ST-Link/J-Link/CMSIS-DAP), OpenOCD binary, and running servers."""
+    return probe_manager.scan(target_id=target_id, openocd_path=openocd_path)
+
+
+@router.post("/auto-connect", response_model=HwAutoConnectResponse)
+def hw_auto_connect(req: HwAutoConnectRequest) -> HwAutoConnectResponse:
+    """1-Click Auto-Detect Probe: silently launch OpenOCD if needed and attach Live telemetry."""
+    try:
+        return probe_manager.auto_connect(req)
+    except HardwareBridgeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/stop-managed", response_model=HwManagedDaemonInfo)
+def hw_stop_managed() -> HwManagedDaemonInfo:
+    """Disconnect active bridge and cleanly stop any OpenOCD process launched by Workbench."""
+    hw_manager.disconnect()
+    return probe_manager.stop_managed()
 
 
 @router.post("/connect", response_model=HwStatusResponse)

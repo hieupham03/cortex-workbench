@@ -95,6 +95,16 @@
             ⚡ Load Demo
           </button>
 
+          <!-- 1-Click Auto-Detect Probe & Auto-Launch OpenOCD -->
+          <button
+            id="btn-hw-auto-connect"
+            type="button"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/55 text-cyan-200 text-xs font-mono font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            title="1-Click: Tự quét mạch nạp USB (ST-Link/J-Link/CMSIS-DAP), tự bật OpenOCD ngầm và nối Live 10 Hz"
+          >
+            🔌 Auto-Connect
+          </button>
+
           <!-- Live Hardware Bridge Pill (Phase 3D) -->
           <button
             id="btn-hw-bridge"
@@ -1829,6 +1839,35 @@
 
       <div id="hw-modal-error" class="hidden rounded-lg bg-rose-950/50 border border-rose-500/45 px-3.5 py-2 text-xs font-mono text-rose-200"></div>
 
+      <!-- 1-Click Auto-Detect Probe & Managed OpenOCD Panel -->
+      <div class="rounded-xl bg-cyan-950/25 border border-cyan-500/40 p-3.5 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-mono font-bold text-cyan-300">🔌 1-Click Auto-Detect Probe (ST-Link · J-Link · CMSIS-DAP)</div>
+            <div class="text-[11px] text-slate-400">Tự tìm mạch nạp USB, tự bật OpenOCD ngầm &amp; nối Live không dừng CPU.</div>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 text-xs font-mono">
+            <button id="btn-hw-modal-auto" type="button" class="px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold transition-colors">⚡ Auto-Detect &amp; Connect</button>
+            <button id="btn-hw-scan-probes" type="button" class="px-2.5 py-1.5 rounded-md bg-elevated hover:bg-slate-800 border border-hairline text-slate-200">🔍 Scan</button>
+            <button id="btn-hw-stop-managed" type="button" disabled class="px-2.5 py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-40 border border-rose-500/40 text-rose-200" title="Tắt tiến trình OpenOCD ngầm do Workbench khởi chạy">■ Stop Daemon</button>
+          </div>
+        </div>
+
+        <div id="hw-probe-list" class="space-y-1.5 text-xs font-mono">
+          <div class="text-slate-400 text-[11px]">Bấm <strong>⚡ Auto-Detect &amp; Connect</strong> hoặc <strong>🔍 Scan</strong> để quét mạch nạp USB trên máy.</div>
+        </div>
+
+        <div class="grid grid-cols-12 gap-2 items-center text-[11px] font-mono pt-1 border-t border-cyan-500/20">
+          <span class="col-span-3 text-slate-400">OpenOCD Binary:</span>
+          <input id="hw-openocd-path" type="text" placeholder="Tự động tìm openocd(.exe)..." class="col-span-9 px-2 py-1 rounded bg-[#0B0E14] border border-hairline text-slate-200 text-[11px]" />
+        </div>
+
+        <details id="hw-managed-log-wrap" class="hidden text-[11px] font-mono">
+          <summary class="cursor-pointer text-slate-400 hover:text-slate-200">Xem log OpenOCD ngầm</summary>
+          <pre id="hw-managed-log" class="mt-1.5 p-2 rounded bg-[#0B0E14] border border-hairline text-[10px] text-slate-300 max-h-32 overflow-y-auto whitespace-pre-wrap"></pre>
+        </details>
+      </div>
+
       <!-- 1-Click Presets -->
       <div class="space-y-1.5">
         <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Quick Connect Presets (STM32F411RE Realtime + GDB)</div>
@@ -1912,7 +1951,7 @@
 
   <footer class="border-t border-hairline bg-surface/60 py-3 px-4 sm:px-6 text-[11px] text-slate-500">
     <div class="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2 font-mono">
-      <span>cortex-workbench v3.0 · ELF · Stack/Disasm · Linker · SVD · Vectors · HardFault · Live HW Bridge</span>
+      <span>cortex-workbench v3.2 · ELF · Stack/Disasm · Linker · SVD · Vectors · HardFault · 1-Click Live HW Bridge</span>
       <span>Press Ctrl+K for Command Palette · Offline-Ready Local Engineering Workbench</span>
     </div>
   </footer>

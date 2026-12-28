@@ -1,6 +1,8 @@
-"""FastAPI application entrypoint for ARM Cortex-M Firmware Workbench v2.0."""
+"""FastAPI application entrypoint for ARM Cortex-M Firmware Workbench v3.2."""
 
 from __future__ import annotations
+
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, Response
@@ -20,14 +22,24 @@ from app.api import (
     routes_vector,
 )
 from app.config import STATIC_DIR, ensure_cache_dir
+from app.core.hw_bridge import hw_manager
+from app.core.probe_manager import probe_manager
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    ensure_cache_dir()
+    yield
+    hw_manager.disconnect()
+    probe_manager.stop_managed()
+
 
 app = FastAPI(
     title="ARM Cortex-M Firmware Workbench",
-    version="3.0.0",
-    description="Local-first ARM Cortex-M ELF Map, Stack/Disasm, Linker, SVD Builder, Vector Auditor, Fault Decoder & Live Hardware Bridge.",
+    version="3.2.0",
+    description="Local-first ARM Cortex-M ELF Map, Stack/Disasm, Linker, SVD Builder, Vector Auditor, Fault Decoder & 1-Click Live Hardware Bridge.",
+    lifespan=_lifespan,
 )
-
-ensure_cache_dir()
 
 
 @app.middleware("http")

@@ -29,12 +29,14 @@ A complete, local-first engineering workbench, interactive schematic simulator, 
 
 ## Quick Start
 
-### Option A — Portable Executable (Windows `.exe` / Linux Binary — No Python Needed)
-Download `CortexWorkbench-windows-x64.zip` (or `CortexWorkbench-linux-x64.tar.gz`) from **GitHub Releases**, unzip, and double-click **`CortexWorkbench.exe`**. It automatically picks a free local port, starts the workbench, and opens your browser.
+### Option A — Native Windows Desktop App (`.exe`) & Linux Binary (No Python Needed)
+Download `CortexWorkbench-windows-x64.zip` (or `CortexWorkbench-linux-x64.tar.gz`) from **GitHub Releases**, unzip, and double-click **`CortexWorkbench.exe`**.
+- **Windows:** Opens directly as a **Native Desktop App window** (powered by Edge WebView2 — no `localhost` address bar, no console window, custom taskbar icon). Closing the window automatically disconnects the board and stops any managed OpenOCD daemon.
+- Optional CLI flags: `--browser` (open in Chrome/Edge tab instead) or `--no-browser --port 8080` (headless server mode).
 
 To build locally with PyInstaller:
 ```bash
-pip install pyinstaller
+pip install pyinstaller pywebview
 pyinstaller --clean --noconfirm cortex-workbench.spec
 # Output: dist/CortexWorkbench/CortexWorkbench(.exe)
 ```
@@ -59,8 +61,12 @@ docker build -t cortex-workbench:3.0 .
 docker run --rm -p 8000:8000 cortex-workbench:3.0
 ```
 
-### Connecting Real Hardware (OpenOCD / ST-Link / QEMU)
-Start your local GDB server (for example `openocd -f interface/stlink.cfg -f target/stm32f4x.cfg`, `st-util -p 4242`, or `qemu-system-arm -s -S ...`), then click **`HW: Disconnected`** in the header to attach over TCP (`127.0.0.1:<port>`). Without a physical board, choose **`Mock STM32F411 (No Board)`** to test live register reads/writes and crash dump pulls immediately.
+### Connecting Real Hardware (1-Click Auto-Detect Probe — Zero CLI Required)
+Plug in your **ST-Link V2/V2-1/V3**, **SEGGER J-Link**, or **CMSIS-DAP** probe via USB, open Cortex Workbench, and click **`🔌 Auto-Connect`** in the top bar:
+- Automatically detects connected USB debug probes (`0483:374B`, `1366:*`, `0D28:*`) on **Windows, WSL2, Linux, and macOS**.
+- Automatically locates installed `openocd(.exe)` (xPack, STM32CubeIDE, MSYS2, or PATH), skips blocked ports (`6666 → 6677 → 6688`), launches OpenOCD silently in the background, and streams **10 Hz Non-Halting Live Telemetry** to all 4 schematics.
+- Cleanly terminates the managed OpenOCD daemon when you click **`■ Stop OpenOCD`** or close the app.
+- Without a physical board, click **`HW: Disconnected` → `Mock STM32F411`** to test live register reads/writes and crash dump pulls immediately.
 
 ---
 

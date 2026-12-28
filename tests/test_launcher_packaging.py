@@ -43,8 +43,34 @@ def test_find_available_port_skips_occupied_port() -> None:
 
 
 def test_launcher_arg_parser_defaults() -> None:
-    """CLI parser exposes --host, --port, and --no-browser flags cleanly."""
+    """CLI parser exposes --host, --port, --browser, and --no-browser flags cleanly."""
     args = build_arg_parser().parse_args(["--port", "8088", "--no-browser"])
     assert args.host == "127.0.0.1"
     assert args.port == 8088
     assert args.no_browser is True
+    assert args.browser is False
+
+    args_b = build_arg_parser().parse_args(["--browser"])
+    assert args_b.browser is True
+    assert args_b.no_browser is False
+
+
+def test_uvicorn_server_builder_safe_when_stdout_is_none(monkeypatch) -> None:
+    """Windowed PyInstaller (.exe console=False) sets stdout/stderr=None; launcher must handle it."""
+    import sys
+    from app.launcher import _build_uvicorn_server, _safe_print
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    _safe_print("should not crash when stdout is None")
+    srv = _build_uvicorn_server("127.0.0.1", 8199)
+    assert srv.config.log_config is None
+
+
+def test_desktop_ico_icon_valid_header() -> None:
+    """Custom Windows desktop .ico icon exists and starts with a valid ICO header."""
+    ico = Path(__file__).resolve().parent.parent / "static" / "icon.ico"
+    assert ico.is_file()
+    raw = ico.read_bytes()
+    assert raw[:4] == b"\x00\x00\x01\x00"  # Reserved=0, Type=1 (ICO)
+    assert len(raw) > 1000

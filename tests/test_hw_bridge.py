@@ -244,6 +244,8 @@ class _FakeOpenOcdTclHandler(socketserver.BaseRequestHandler):
                     val_tok = parts[3].strip("{}")
                     srv.mem[addr] = int(val_tok, 0) & 0xFFFFFFFF
                     reply = ""
+                elif cmd.startswith("expr "):
+                    reply = "42"
                 else:
                     reply = ""
                 self.request.sendall(reply.encode("utf-8") + OPENOCD_TCL_DELIM)
@@ -295,4 +297,178 @@ def test_openocd_tcl_live_non_halting_and_websocket_stream() -> None:
         client.post("/api/v1/hw/disconnect")
         srv.shutdown()
         srv.server_close()
+
+
+def test_probe_target_cfg_and_usb_matching() -> None:
+    """Verify MCU target -> OpenOCD config mapping and USB VID:PID probe identification."""
+    from app.core.probe_manager import (
+        _match_usb_probe,
+        _parse_vid_pid_from_pnp_id,
+        resolve_openocd_target_cfg,
+    )
+
+    assert resolve_openocd_target_cfg("stm32f411re") == "target/stm32f4x.cfg"
+    assert resolve_openocd_target_cfg("stm32f103c8") == "target/stm32f1x.cfg"
+    assert resolve_openocd_target_cfg("stm32h743vi") == "target/stm32h7x.cfg"
+    assert resolve_openocd_target_cfg("nrf52840") == "target/nrf52.cfg"
+    assert resolve_openocd_target_cfg("rp2040") == "target/rp2040.cfg"
+
+    vp = _parse_vid_pid_from_pnp_id(r"USB\VID_0483&PID_374B\066DFF555051717867123456")
+    assert vp == ("0483", "374B")
+    stlink = _match_usb_probe("0483", "374B")
+    assert stlink is not None
+    assert stlink[0] == "stlink"
+    assert stlink[2] == "interface/stlink.cfg"
+
+    jlink = _match_usb_probe("1366", "0101")
+    assert jlink is not None and jlink[2] == "interface/jlink.cfg"
+
+    dap = _match_usb_probe("0D28", "0204")
+    assert dap is not None and dap[2] == "interface/cmsis-dap.cfg"
+
+
+def test_auto_connect_reuses_already_running_openocd(monkeypatch: pytest.MonkeyPatch) -> None:
+    """1-Click Auto-Connect immediately reuses a running OpenOCD Live Tcl server without spawning."""
+    from app.core import probe_manager as pm_mod
+    from app.schemas.hw import HwProbeCandidate, HwProbeScanResponse
+
+    srv = _FakeOpenOcdTclServer()
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        def _fake_scan(target_id=None, openocd_path=None):
+            return HwProbeScanResponse(
+                environment="linux",
+                openocd_path="/usr/bin/openocd",
+                target_cfg="target/stm32f4x.cfg",
+                managed=pm_mod.probe_manager.managed_info(),
+                probes=[
+                    HwProbeCandidate(
+                        id=f"running-openocd-127.0.0.1-{port}",
+                        label=f"OpenOCD Live Running (127.0.0.1:{port})",
+                        probe_type="openocd_running",
+                        already_running=True,
+                        host="127.0.0.1",
+                        port=port,
+                        mode="openocd_tcl",
+                        recommended=True,
+                    )
+                ],
+            )
+
+        monkeypatch.setattr(pm_mod.probe_manager, "scan", _fake_scan)
+        r = client.post("/api/v1/hw/auto-connect", json={"target_id": "stm32f411re"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["action_taken"] == "reused_running_server"
+        assert body["status"]["connected"] is True
+        assert body["status"]["non_halting"] is True
+        assert "Cortex-M4" in body["status"]["target_info"]
+    finally:
+        client.post("/api/v1/hw/disconnect")
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_auto_connect_spawns_managed_openocd_and_stops_cleanly(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """1-Click Auto-Connect launches a managed OpenOCD subprocess, attaches live, and stops cleanly."""
+    import os
+    import socket
+    import sys
+    from app.core import probe_manager as pm_mod
+    from app.schemas.hw import HwProbeCandidate, HwProbeScanResponse
+
+    # Pick a guaranteed free ephemeral port triplet
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        free_tcl_port = s.getsockname()[1]
+
+    fake_script = tmp_path / "fake_openocd.py"
+    fake_script.write_text(
+        "import socketserver, sys\n"
+        "tcl_port = 6666\n"
+        "for a in sys.argv[1:]:\n"
+        "    if a.startswith('tcl_port '):\n"
+        "        tcl_port = int(a.split()[1])\n"
+        "class H(socketserver.BaseRequestHandler):\n"
+        "    def handle(self):\n"
+        "        buf = bytearray()\n"
+        "        while True:\n"
+        "            c = self.request.recv(1024)\n"
+        "            if not c: break\n"
+        "            buf.extend(c)\n"
+        "            while 0x1a in buf:\n"
+        "                i = buf.index(0x1a)\n"
+        "                cmd = bytes(buf[:i]).decode().strip()\n"
+        "                del buf[:i+1]\n"
+        "                if cmd.startswith('expr '): rep = '42'\n"
+        "                elif cmd.startswith('read_memory '): rep = '0x410fc241'\n"
+        "                else: rep = ''\n"
+        "                self.request.sendall(rep.encode() + b'\\x1a')\n"
+        "class S(socketserver.ThreadingTCPServer):\n"
+        "    allow_reuse_address = True\n"
+        "print('Info : fake OpenOCD ready', flush=True)\n"
+        "S(('127.0.0.1', tcl_port), H).serve_forever()\n",
+        encoding="utf-8",
+    )
+
+    if sys.platform == "win32":
+        launcher = tmp_path / "fake_openocd.cmd"
+        launcher.write_text(f'@"{sys.executable}" "{fake_script}" %*\r\n', encoding="utf-8")
+    else:
+        launcher = tmp_path / "fake_openocd.sh"
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_script}" "$@"\n', encoding="utf-8")
+        os.chmod(launcher, 0o755)
+
+    monkeypatch.setattr(pm_mod, "detect_environment", lambda: "windows" if sys.platform == "win32" else "linux")
+    monkeypatch.setattr(pm_mod, "OPENOCD_PORT_TRIPLETS", ((free_tcl_port, free_tcl_port + 1, free_tcl_port + 2),))
+    monkeypatch.setattr(pm_mod, "_save_probe_config", lambda updates: None)
+
+    def _fake_scan(target_id=None, openocd_path=None):
+        return HwProbeScanResponse(
+            environment="windows" if sys.platform == "win32" else "linux",
+            openocd_path=str(launcher),
+            target_cfg="target/stm32f4x.cfg",
+            managed=pm_mod.probe_manager.managed_info(),
+            probes=[
+                HwProbeCandidate(
+                    id="usb-stlink-0483374b-1",
+                    label="ST-Link V2-1 (Nucleo/Discovery)",
+                    probe_type="stlink",
+                    vid_pid="0483:374B",
+                    interface_cfg="interface/stlink.cfg",
+                    target_cfg="target/stm32f4x.cfg",
+                    already_running=False,
+                    recommended=True,
+                )
+            ],
+        )
+
+    monkeypatch.setattr(pm_mod.probe_manager, "scan", _fake_scan)
+
+    try:
+        r = client.post(
+            "/api/v1/hw/auto-connect",
+            json={"target_id": "stm32f411re", "prefer_existing": False},
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["action_taken"] == "launched_openocd"
+        assert body["status"]["connected"] is True
+        assert body["status"]["non_halting"] is True
+        assert body["managed"]["running"] is True
+        assert body["managed"]["pid"] is not None
+        assert body["managed"]["tcl_port"] == free_tcl_port
+
+        # Clean stop via API terminates the managed subprocess
+        r_stop = client.post("/api/v1/hw/stop-managed")
+        assert r_stop.status_code == 200
+        assert r_stop.json()["running"] is False
+    finally:
+        client.post("/api/v1/hw/stop-managed")
+
 
